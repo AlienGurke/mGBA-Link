@@ -51,4 +51,33 @@ bool GbaKeys(uint32_t& keys, bool& fastForward);
 // only while the 3DS wants a picture. `px`: 32 bit, R in the low byte (mGBA's color_t)
 void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame);
 
+// --- games started from the 3DS (UI thread unless said otherwise) ---
+// regularly: a game picked on the 3DS is prepared (ROM copied once, save fetched, with a
+// progress window); returns the ROM to start once it is ready ("" otherwise). `saveDir`:
+// mGBA's save folder setting ("" = next to the ROM)
+QString SessionTick(QWidget* parent, const QString& saveDir);
+// the game picked on the 3DS was started (`game`: ROM name without extension; `localSave`:
+// the file mGBA keeps its save in) - its saves go to the 3DS from now on
+void SetActiveGame(const QString& game, const QString& localSave);
+// another game runs (not from the 3DS): none of its saves go to the 3DS
+void ClearActiveGame();
+// the save of `game` as mGBA has it in memory (emulation thread: after the game saved and when
+// it ends). Only for the game started from the 3DS; written to the 3DS (backup first, checked)
+// unless the 3DS has it already
+void SaveData(const QString& game, const void* data, size_t len);
+// the 3DS hears which game runs here ("" = none); launchDone: the start it asked for is handled
+void SendSession(const QString& running, bool launchDone = false);
+// tell the 3DS which of its GBA games are on the PC (after a connect)
+void RequestOnPcSync();
+uint32_t ConnectionCount();
+// asked from the 3DS
+bool LaunchWaiting();      // a game picked there waits to be prepared
+bool TakeStopRequest();
+bool TakeResumeRequest();
+bool TakeScreenshotRequest();
+bool MenuPause();          // its menu is open and its setting says: pause meanwhile
+bool LidClosed();          // closed (awake)
+void SetStatusText(const QString& text);   // the line on the 3DS (in the background)
+QString Tr3DS(const char* key);            // a text in the 3DS's language
+
 }

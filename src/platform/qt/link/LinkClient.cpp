@@ -1585,8 +1585,8 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
                     videoResync = true;   // the 3DS shows our picture again: all of it
                     h264ForceKey = true;
                 }
-                log(nowIdle ? "3DS: Azahar is the active emulator - melonDS waits"
-                            : "3DS: melonDS is the active emulator again");
+                log(nowIdle ? "3DS: another emulator is the active one - mGBA waits"
+                            : "3DS: mGBA is the active emulator again");
             }
             if (nowIdle)
             {
@@ -1701,12 +1701,35 @@ void Client::SubmitScreens(const uint32_t* bottom, const uint32_t* top, bool bgr
 void Client::SubmitGba(const uint32_t* px, bool bgra, uint64_t emuFrame, unsigned stride)
 {
     if (!px) return;
+    // The GBA screen goes as the 3DS's top screen (the 3DS asks for it with a GBA game, the
+    // bottom one off): the 240x160 picture as it is (enlarged on the way, see makeTopCanvas).
+    // The bottom picture holds it too, in the middle of the DS screen, for a 3DS that asks
+    // for the bottom screen only.
     constexpr int kGbaW = 240, kGbaH = 160, kOffX = (256 - kGbaW) / 2, kOffY = (192 - kGbaH) / 2;
-    static thread_local std::vector<uint32_t> padded;
-    if (padded.size() != 256 * 192) padded.assign(256 * 192, 0xFF000000u);   // black (alpha ignored)
+    static thread_local std::vector<uint16_t> conv, convTop;
+    conv.assign(256 * 192, 0);
+    convTop.resize(kGbaW * kGbaH);
     for (int y = 0; y < kGbaH; y++)
-        memcpy(&padded[(y + kOffY) * 256 + kOffX], px + (size_t)y * stride, kGbaW * sizeof(uint32_t));
-    SubmitScreens(padded.data(), nullptr, bgra, emuFrame);
+    {
+        const uint32_t* src = px + (size_t)y * stride;
+        uint16_t* top = convTop.data() + y * kGbaW;
+        for (int x = 0; x < kGbaW; x++)
+        {
+            const uint32_t p = src[x];
+            uint32_t r, g, b;
+            if (bgra) { b = p & 0xFF; g = (p >> 8) & 0xFF; r = (p >> 16) & 0xFF; }
+            else      { r = p & 0xFF; g = (p >> 8) & 0xFF; b = (p >> 16) & 0xFF; }
+            top[x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+        }
+        memcpy(conv.data() + (y + kOffY) * 256 + kOffX, top, kGbaW * sizeof(uint16_t));
+    }
+    std::lock_guard<std::mutex> lock(frameMutex);
+    if (framePending) framesOverwritten++;
+    pendingFrame.swap(conv);
+    pendingTop.swap(convTop);
+    pendingEmuFrame = emuFrame;
+    framePending = true;
+    videoCv.notify_one();
 }
 
 namespace
@@ -1754,9 +1777,53 @@ int codedHeight(uint32_t mode)
 // The DS screens as the 3DS's: the top one as set on the 3DS (size: 0 1:1, 1 enlarged to
 // 320x240, 2 the whole 400x240, stretched), in the middle of its 400x240; the bottom one 1:1 in
 // the middle of 320x240 (the 3DS takes it out and enlarges it itself, as without the top screen)
+// a top picture there is: the DS screen (256x192) or the GBA screen (240x160)
+constexpr size_t kGbaPixels = 240 * 160;
+bool topReady(const std::vector<uint16_t>& top)
+{
+    return top.size() == (size_t)(kWidth * kHeight) || top.size() == kGbaPixels;
+}
+
+// RGB565 halfway between two colours
+inline uint16_t mix565(uint16_t a, uint16_t b)
+{
+    return (uint16_t)(((a & 0xF7DE) >> 1) + ((b & 0xF7DE) >> 1) + (a & b & 0x0821));
+}
+
+// The GBA screen on the top screen: 1.5 times (360x240, the full height), in the middle. Every
+// two pixels become three - the first, the one between them, the second - across and down:
+// even and sharp, no pixel twice as wide as its neighbour
+void makeGbaCanvas(const std::vector<uint16_t>& top, uint16_t* dst0)
+{
+    std::fill(dst0, dst0 + (size_t)kTallW * 240, (uint16_t)0);
+    constexpr int kOffX = (kTallW - 360) / 2;
+    static uint16_t row[360];
+    auto widen = [](const uint16_t* src, uint16_t* out)
+    {
+        for (int x = 0; x < 120; x++)
+        {
+            const uint16_t a = src[2 * x], b = src[2 * x + 1];
+            out[3 * x] = a;
+            out[3 * x + 1] = mix565(a, b);
+            out[3 * x + 2] = b;
+        }
+    };
+    static uint16_t rowA[360], rowB[360];
+    for (int y = 0; y < 80; y++)
+    {
+        widen(top.data() + (2 * y) * 240, rowA);
+        widen(top.data() + (2 * y + 1) * 240, rowB);
+        for (int x = 0; x < 360; x++) row[x] = mix565(rowA[x], rowB[x]);
+        memcpy(dst0 + (3 * y) * kTallW + kOffX, rowA, sizeof(rowA));
+        memcpy(dst0 + (3 * y + 1) * kTallW + kOffX, row, sizeof(row));
+        memcpy(dst0 + (3 * y + 2) * kTallW + kOffX, rowB, sizeof(rowB));
+    }
+}
+
 // the top DS screen as the 3DS shows it: 400x240 at `dst` (rows kTallW apart; black around it)
 void makeTopCanvas(const std::vector<uint16_t>& top, int size, uint16_t* dst0)
 {
+    if (top.size() == kGbaPixels) return makeGbaCanvas(top, dst0);
     std::fill(dst0, dst0 + (size_t)kTallW * 240, (uint16_t)0);
     uint16_t* const outData = dst0;
     if (size == 2)
@@ -1923,7 +1990,7 @@ void Client::videoWorker()
             if (gotFrame || (!lastFrame.empty() && (h264ForceKey || h264Held)))
             {
                 if (!top) sendH264(lastFrame, 0);
-                else if (lastTop.size() == (size_t)(kWidth * kHeight))
+                else if (topReady(lastTop))
                 {
                     makeTallFrame(lastFrame, lastTop, topSize, (mode & kModeNoBottom) != 0, tallFrame);
                     sendH264(tallFrame, mode);
@@ -1943,7 +2010,7 @@ void Client::videoWorker()
         // as the 3DS shows it
         if (gotFrame)
         {
-            const bool withTop = top && topFrame.size() == (size_t)(kWidth * kHeight);
+            const bool withTop = top && topReady(topFrame);
             if (withTop)
             {
                 frame.resize((size_t)kWidth * kHeight + (size_t)kTallW * 240);
@@ -3882,7 +3949,7 @@ void Client::videoStats(int64_t now)
             uint32_t l[3];
             memcpy(l, out.data() + 96, sizeof(l));
             if (l[0])
-                log(strf("video: bottom picture on the 3DS %u ms on average (%u at most) after melonDS had it "
+                log(strf("video: bottom picture on the 3DS %u ms on average (%u at most) after mGBA had it "
                          "(%u pictures)", l[1], l[2], l[0]));
         }
         if (out.size() >= 116)
@@ -3910,7 +3977,7 @@ void Client::videoStats(int64_t now)
                               g[0], g[1], g[2], g[3]);
             }
             log(strf("video: 3DS shown %u, dropped (waiting for a key frame) %u, rebuilt packets %u, decoder "
-                     "errors %u%s, made 1/2/3/4-6 frames apart in melonDS %u/%u/%u/%u",
+                     "errors %u%s, made 1/2/3/4-6 frames apart in mGBA %u/%u/%u/%u",
                      v[0], v[1], v[2], v[3], extra.c_str(),
                      statsSrcGaps[0], statsSrcGaps[1], statsSrcGaps[2], statsSrcGaps[3]));
             // pictures went out, but the 3DS showed none: twice in a row, and tiles again
@@ -3929,7 +3996,7 @@ void Client::videoStats(int64_t now)
         int pending = (int)std::count_if(tileLevel.begin(), tileLevel.end(), [](uint8_t l) { return l != 0; });
         log(strf("video: 3DS shown %u (by the safety net %u), rebuilt packets %u, shown late %u, uneven %u, "
                  "waited %u ms on average, stood 1/2/3/4+ refreshes %u/%u/%u/%u, 3DS loop too slow %u, "
-                 "made 1/2/3/4-6 frames apart in melonDS %u/%u/%u/%u, pictures replaced before sending %u, "
+                 "made 1/2/3/4-6 frames apart in mGBA %u/%u/%u/%u, pictures replaced before sending %u, "
                  "sending took %.1f ms on average (%.1f at most, of it %.1f making the tiles), steady rate "
                  "%d pictures/s, tiles not yet exact %d",
                  v[18], v[19], v[20], v[10], v[11], v[12], v[14], v[15], v[16], v[17], v[13],

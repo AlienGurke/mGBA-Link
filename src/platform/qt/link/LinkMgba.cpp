@@ -14,6 +14,11 @@
 
 #include "LinkClient.h"
 #include "LinkLang.h"
+#include "LinkSession.h"
+
+#include <QWidget>
+#include <algorithm>
+#include <cstdio>
 
 // used by the ported melonDS-Link code (LinkSession.cpp, LinkLang.cpp)
 QString emuDirectory;
@@ -23,9 +28,34 @@ QStringList linkMoveNotes;
 namespace Link::Mgba
 {
 
+namespace
+{
+// EEPROM saves (512 bytes, 8 KB): open_agb_firm (the GBA hardware of the 3DS) keeps every
+// 8-byte block in the other byte order than emulators do; the same turn goes both ways
+bool isEeprom(size_t size) { return size == 0x200 || size == 0x2000; }
+void turnBlocks(std::vector<uint8_t>& d)
+{
+    for (size_t i = 0; i + 8 <= d.size(); i += 8) std::reverse(d.begin() + i, d.begin() + i + 8);
+}
+// the 3DS's save -> mGBA's file
+void toLocal(std::vector<uint8_t>& d)
+{
+    if (isEeprom(d.size())) turnBlocks(d);
+}
+// mGBA's file (or its save in memory) -> the 3DS's: without the 16 bytes of clock data mGBA
+// adds to the file of a game with a clock (open_agb_firm keeps none; the clock is the 3DS's)
+void toRemote(std::vector<uint8_t>& d)
+{
+    if (d.size() > 16 && (d.size() & 0xFF) == 16) d.resize(d.size() - 16);
+    if (isEeprom(d.size())) turnBlocks(d);
+}
+}
+
 void Init(const QString& configDir, bool german)
 {
     emuDirectory = configDir;
+    Session::ToLocal = toLocal;
+    Session::ToRemote = toRemote;
     linkDirectory = configDir + "/mGBA-Link";
     QDir().mkpath(linkDirectory);
     InitLanguages(german ? "de" : "en");
@@ -119,12 +149,132 @@ void GameChanged()
 
 void Shutdown()
 {
+    // a save on its way to the 3DS gets its moment (and its backup), then the connection goes
+    Session::Get().Shutdown();
     Get().Disconnect();
     WaitBackground(2000);
 }
 
+QString SessionTick(QWidget* parent, const QString& saveDir)
+{
+    return QString::fromStdString(Session::Get().Tick(parent, saveDir.toStdString()));
+}
+
+void SetActiveGame(const QString& game, const QString& localSave)
+{
+    Session::Get().SetActiveGame(game.toStdString(), localSave.toStdString());
+}
+
+void ClearActiveGame()
+{
+    Session::Get().ClearActiveSave();
+}
+
+void SaveData(const QString& game, const void* data, size_t len)
+{
+    if (game.isEmpty() || !data || len == 0) return;
+    std::vector<uint8_t> d((const uint8_t*)data, (const uint8_t*)data + len);
+    toRemote(d);
+    Session::Get().OnGameSaved(game.toStdString(), d);
+}
+
+void SendSession(const QString& running, bool launchDone)
+{
+    Session::Get().SendSession(running.toStdString(), launchDone);
+}
+
+void RequestOnPcSync()
+{
+    Session::Get().RequestOnPcSync();
+}
+
+uint32_t ConnectionCount() { return Get().ConnectionCount(); }
+bool LaunchWaiting() { return Get().HasLaunchRequest(); }
+bool TakeStopRequest() { return Get().TakeStopRequest(); }
+bool TakeResumeRequest() { return Get().TakeResumeRequest(); }
+bool TakeScreenshotRequest() { return Get().TakeScreenshotRequest(); }
+bool MenuPause() { return Get().GetState() == State::Connected && Get().menuPause.load(); }
+bool LidClosed() { return Get().GetState() == State::Connected && Get().GetConsoleState().lidClosed; }
+
+void SetStatusText(const QString& text)
+{
+    const std::string t = text.toStdString();
+    Background([t] { Get().SetStatusText(t); });
+}
+
+QString Tr3DS(const char* key)
+{
+    return QString::fromStdString(Get().Tr3DS(key));
+}
+
+namespace
+{
+// how the emulation runs while connected (the log, every 10 s): frames, and what the link's
+// parts in the emulation thread cost - so a slow game can be told apart from a slow link
+struct EmuStats
+{
+    int64_t since = 0, lastFrameUs = 0;
+    uint32_t frames = 0, longFrames = 0, keyCalls = 0, picCalls = 0;
+    int64_t longestFrameUs = 0, keyUs = 0, keyMaxUs = 0, picUs = 0, picMaxUs = 0;
+};
+EmuStats g_emu;   // (emulation thread only)
+int64_t nowUs()
+{
+    using namespace std::chrono;
+    return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+}
+void emuFrameDone(int64_t now)
+{
+    EmuStats& e = g_emu;
+    if (e.lastFrameUs)
+    {
+        const int64_t d = now - e.lastFrameUs;
+        if (d > 25000) e.longFrames++;
+        e.longestFrameUs = std::max(e.longestFrameUs, d);
+    }
+    e.lastFrameUs = now;
+    e.frames++;
+    if (!e.since) e.since = now;
+    if (now - e.since < 10'000'000) return;
+    if (Get().GetState() == State::Connected)
+    {
+        char line[300];
+        const double secs = (now - e.since) / 1e6;
+        snprintf(line, sizeof(line),
+                 "mGBA: %.1f frames/s, %u frames over 25 ms apart (longest %.0f ms); link in the emulation thread: "
+                 "buttons %.0f us on average (%.0f at most), picture %.0f us (%.0f at most)",
+                 e.frames / secs, e.longFrames, e.longestFrameUs / 1000.0,
+                 e.keyCalls ? (double)e.keyUs / e.keyCalls : 0.0, (double)e.keyMaxUs,
+                 e.picCalls ? (double)e.picUs / e.picCalls : 0.0, (double)e.picMaxUs);
+        Session::Log(line);
+    }
+    e = EmuStats{};
+    e.since = now;
+    e.lastFrameUs = now;
+}
+}
+
+void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame)
+{
+    const int64_t t0 = nowUs();
+    emuFrameDone(t0);
+    if (!px || width != 240 || height != 160 || stride < 240) return;
+    Client& c = Get();
+    if (!c.WantsVideo()) return;
+    struct Count { int64_t t0; ~Count() { const int64_t d = nowUs() - t0; g_emu.picUs += d; g_emu.picCalls++; g_emu.picMaxUs = std::max(g_emu.picMaxUs, d); } } count { t0 };
+    // at most every 8 ms (as melonDS-Link): fast forward makes far more frames than the WiFi takes
+    using namespace std::chrono;
+    static std::atomic<int64_t> last { 0 };
+    const int64_t now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    if (now - last.load(std::memory_order_relaxed) < 8000) return;
+    last.store(now, std::memory_order_relaxed);
+    c.SubmitGba(px, false, frame, stride);
+}
+
 bool GbaKeys(uint32_t& keys, bool& fastForward)
 {
+    const int64_t t0 = nowUs();
+    struct Count { int64_t t0; ~Count() { const int64_t d = nowUs() - t0; g_emu.keyUs += d; g_emu.keyCalls++; g_emu.keyMaxUs = std::max(g_emu.keyMaxUs, d); } } count { t0 };
     keys = 0;
     fastForward = false;
     Client& c = Get();
@@ -145,18 +295,5 @@ bool GbaKeys(uint32_t& keys, bool& fastForward)
     return true;
 }
 
-void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame)
-{
-    if (!px || width != 240 || height != 160 || stride < 240) return;
-    Client& c = Get();
-    if (!c.WantsVideo()) return;
-    // at most every 8 ms (as melonDS-Link): fast forward makes far more frames than the WiFi takes
-    using namespace std::chrono;
-    static std::atomic<int64_t> last { 0 };
-    const int64_t now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
-    if (now - last.load(std::memory_order_relaxed) < 8000) return;
-    last.store(now, std::memory_order_relaxed);
-    c.SubmitGba(px, false, frame, stride);
-}
 
 }

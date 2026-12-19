@@ -101,6 +101,10 @@ public:
 	// mGBA-Link: this game takes the 3DS's buttons and sends its picture to the 3DS (the first
 	// player's window only)
 	void setLinkPort(bool on) { m_linkPort = on; }
+	// mGBA-Link: this game was started from the 3DS (its ROM name without extension): its saves
+	// go back to the 3DS. Set before it starts.
+	void setLinkGame(const QString& game) { m_linkGame = game; }
+	QString linkGame() const { return m_linkGame; }
 
 	void loadConfig(ConfigController*);
 
@@ -277,6 +281,9 @@ private:
 	QMutex m_bufferMutex;
 
 	std::atomic<bool> m_linkPort{false};
+	QString m_linkGame;   // (set before the core thread runs, read there)
+	mCoreCallbacks m_linkCallbacks = {};
+	void linkSaveNow();   // (emulation thread) the save as it is now, for the 3DS
 	bool m_linkFastForward = false;   // (emulation thread) the 3DS holds fast forward
 
 	int m_activeKeys = 0;

@@ -196,8 +196,16 @@ private:
 	QStringList linkKnownConsoles() const;
 	void linkRememberHost(const QString& host);
 	void linkShowMessage(const QString& msg);
+	void linkGames(int state);
+	QString linkRunningGame() const;
 	QTimer m_linkTimer;
 	int m_linkLastState = -1;
+	bool m_linkPausedByMenu = false;
+	bool m_linkPausedByLid = false;
+	bool m_linkPausedByLoss = false;
+	QString m_linkSentGame = QStringLiteral("\x01");
+	uint32_t m_linkSentConn = 0;
+	uint32_t m_linkSyncedConn = 0;
 	QString m_linkLastHost;
 
 	QString getFilters() const;

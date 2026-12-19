@@ -89,6 +89,8 @@ std::string human(uint64_t bytes)
 
 std::atomic<bool> Session::SkipPadding { false };
 std::function<bool()> Session::EmuActive;
+std::function<void(std::vector<uint8_t>&)> Session::ToLocal;
+std::function<void(std::vector<uint8_t>&)> Session::ToRemote;
 
 Session& Session::Get()
 {
@@ -575,6 +577,7 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
 
     std::vector<uint8_t> localData;
     bool haveLocal = readWholeFile(q(localSave), localData);
+    if (haveLocal && ToRemote) ToRemote(localData);   // (compared as the 3DS keeps it)
     std::string hR = haveRemote ? hashOf(remoteData.data(), remoteData.size()) : "";
     std::string hL = haveLocal ? hashOf(localData.data(), localData.size()) : "";
     std::string last = SyncedHash(game);
@@ -627,7 +630,9 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
     if (haveRemote)
     {
         QDir().mkpath(QFileInfo(q(localSave)).absolutePath());
-        if (hL != hR && !writeWholeFile(q(localSave), remoteData.data(), remoteData.size()))
+        std::vector<uint8_t> forPc = remoteData;
+        if (ToLocal) ToLocal(forPc);
+        if (hL != hR && !writeWholeFile(q(localSave), forPc.data(), forPc.size()))
             return Tr("prep.savewritefail").arg(q(localSave)).toStdString();
         if (hL != hR) WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size());
         SetSyncedHash(game, hR);
@@ -767,11 +772,15 @@ std::string Session::RestoreBackup(const std::string& romDir, const std::string&
         QDir().mkpath(q(dir));
         // the PC save it replaces: kept too (it may differ from what was on the 3DS)
         std::vector<uint8_t> pcNow;
-        if (readWholeFile(localSave, pcNow) && !pcNow.empty() &&
+        const bool havePc = readWholeFile(localSave, pcNow) && !pcNow.empty();
+        if (havePc && ToRemote) ToRemote(pcNow);
+        if (havePc &&
             hashOf(pcNow.data(), pcNow.size()) != hashOf(data.data(), data.size()) &&
             !WriteBackup(game, pcNow.data(), (uint32_t)pcNow.size(), 1))
             return Tr("bak.writefail").arg(q(BackupDir(game))).toStdString();
-        if (!writeWholeFile(localSave, data.data(), data.size()))
+        std::vector<uint8_t> forPc = data;
+        if (ToLocal) ToLocal(forPc);
+        if (!writeWholeFile(localSave, forPc.data(), forPc.size()))
         {
             // the 3DS has the backup now; the PC copy stays as it was - the next start
             // sees the two differ and asks, instead of believing they are equal
@@ -1041,6 +1050,48 @@ void Session::OnSaveWritten(const std::string& localPath, const uint8_t* data, u
     upCv.notify_one();
 }
 
+void Session::SetActiveGame(const std::string& game, const std::string& localSave)
+{
+    std::lock_guard<std::mutex> lock(activeMutex);
+    if (game != pendingGameName)
+    {
+        // (not the game the 3DS picked: its saves stay here)
+        activeLocalSave.clear();
+        activeRemoteSave.clear();
+        activeGameName.clear();
+        return;
+    }
+    activeLocalSave = localSave;
+    activeRemoteSave = pendingRemoteSave;
+    activeGameName = pendingGameName;
+    if (!localSave.empty() && localSave != pendingLocalSave)
+        Link::Get().PostMessage(TrS("save.otherplace"));
+}
+
+void Session::OnGameSaved(const std::string& game, const std::vector<uint8_t>& data)
+{
+    std::string remote;
+    {
+        std::lock_guard<std::mutex> lock(activeMutex);
+        if (activeGameName.empty() || game != activeGameName || activeRemoteSave.empty()) return;
+        remote = activeRemoteSave;
+    }
+    if (stop)
+    {
+        WriteBackup(game, data.data(), (uint32_t)data.size());
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(upMutex);
+        PendingUpload& u = upQueue[game];   // a waiting older save of this game is replaced
+        u.remote = remote;
+        u.data = data;
+        u.backedUp = false;
+        u.lastTry = 0;
+    }
+    upCv.notify_one();
+}
+
 bool Session::uploadNow(const std::string& remote, const std::vector<uint8_t>& data)
 {
     Client& c = Link::Get();
@@ -1110,6 +1161,15 @@ void Session::uploader()
             upActiveGame = game;
         }
 
+        // the 3DS has this very save already (the game saved what it had, or ended without a
+        // change): nothing to write
+        if (!job.announced && hashOf(job.data.data(), job.data.size()) == SyncedHash(game))
+        {
+            std::lock_guard<std::mutex> lock(upMutex);
+            upActiveGame.clear();
+            upCv.notify_all();
+            continue;
+        }
         // the backup always works, even without a connection - and without it nothing goes to
         // the 3DS (the 3DS's save is replaced; this one must be safe on the PC first)
         if (!job.backedUp) job.backedUp = WriteBackup(game, job.data.data(), (uint32_t)job.data.size());
@@ -1130,7 +1190,17 @@ void Session::uploader()
             if (readRemote(job.remote, haveRemote, remoteData) && haveRemote)
             {
                 const std::string hR = hashOf(remoteData.data(), remoteData.size());
-                if (hR != SyncedHash(game) && hR != hashOf(job.data.data(), job.data.size()))
+                if (remoteData.size() != job.data.size())
+                {
+                    // another size: another save type than the 3DS's (the emulator guessed
+                    // differently) - the 3DS could not use it. Kept, not written.
+                    conflict = true;
+                    WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size());
+                    Log("Spielstand nicht auf den 3DS geschrieben: andere Größe (" + game + ", " +
+                        std::to_string(job.data.size()) + " statt " + std::to_string(remoteData.size()) + " Bytes) - beide im Backup");
+                    Link::Get().PostMessage(TrS("save.size"));
+                }
+                else if (hR != SyncedHash(game) && hR != hashOf(job.data.data(), job.data.size()))
                 {
                     conflict = true;
                     WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size());

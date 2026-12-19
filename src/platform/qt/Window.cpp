@@ -11,6 +11,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QStatusBar>
+#include <QDir>
+#include <QFileInfo>
 #include <QInputDialog>
 #include <QPainter>
 #include <QScreen>
@@ -1265,6 +1267,12 @@ void Window::linkSetup() {
 	m_linkTimer.setInterval(100);
 	connect(&m_linkTimer, &QTimer::timeout, this, &Window::linkTick);
 	m_linkTimer.start();
+	// the 3DS used last, at once (setting, on by default)
+	const QVariant autoconnect = m_config->getQtOption("autoconnect", "link");
+	const QString last = m_config->getQtOption("host", "link").toString();
+	if ((autoconnect.isNull() || autoconnect.toBool()) && !last.isEmpty()) {
+		Link::Mgba::Connect(last);
+	}
 }
 
 QStringList Window::linkKnownHosts() const {
@@ -1349,6 +1357,134 @@ void Window::linkTick() {
 	if (bar && bar->isVisible() && (m_controller || bar->currentMessage().isEmpty())) {
 		bar->hide();
 	}
+	linkGames(state);
+}
+
+// the game running here: its ROM name without extension ("" = none)
+QString Window::linkRunningGame() const {
+	if (!m_controller || windowFilePath().isEmpty()) {
+		return QString();
+	}
+	return QFileInfo(windowFilePath()).completeBaseName();
+}
+
+// mGBA-Link: games picked on the 3DS, what the 3DS asks for while one runs, and what the 3DS
+// knows about the game here
+void Window::linkGames(int state) {
+	const bool running = m_controller && !m_controller->isPaused();
+	const bool fromLink = m_controller && !m_controller->linkGame().isEmpty();
+
+	// the 3DS went away (WiFi gone, app closed) during a game it started: paused, so nothing
+	// happens without a controller; on when the player is back in the game on the 3DS
+	static int lastState = 0;
+	if (lastState == 2 && state == 1 && fromLink && running) {
+		m_controller->setPaused(true);
+		m_linkPausedByLoss = true;
+		linkShowMessage(Link::Mgba::Tr("pause.paused"));
+	}
+	if (state == 0) {
+		m_linkPausedByLoss = false;
+		m_linkPausedByLid = false;
+	}
+	lastState = state;
+	if (state == 2 && Link::Mgba::TakeResumeRequest() && m_linkPausedByLoss) {
+		m_linkPausedByLoss = false;
+		if (m_controller && m_controller->isPaused() && !m_linkPausedByMenu && !m_linkPausedByLid) {
+			m_controller->setPaused(false);
+			linkShowMessage(Link::Mgba::Tr("pause.resumed"));
+		}
+	}
+	// the 3DS Link menu is open and its setting says: pause meanwhile (no message)
+	const bool menu = Link::Mgba::MenuPause();
+	if (menu && !m_linkPausedByMenu && m_controller && !m_controller->isPaused()) {
+		m_controller->setPaused(true);
+		m_linkPausedByMenu = true;
+	} else if (!menu && m_linkPausedByMenu) {
+		m_linkPausedByMenu = false;
+		if (m_controller && m_controller->isPaused() && !m_linkPausedByLid && !m_linkPausedByLoss) {
+			m_controller->setPaused(false);
+		}
+	}
+	// closed: paused until it is opened again
+	const bool lid = Link::Mgba::LidClosed();
+	if (lid && !m_linkPausedByLid && m_controller && !m_controller->isPaused()) {
+		m_controller->setPaused(true);
+		m_linkPausedByLid = true;
+		linkShowMessage(Link::Mgba::Tr("pause.lid"));
+	} else if (!lid && m_linkPausedByLid && state == 2) {
+		m_linkPausedByLid = false;
+		if (m_controller && m_controller->isPaused() && !m_linkPausedByMenu && !m_linkPausedByLoss) {
+			m_controller->setPaused(false);
+			linkShowMessage(Link::Mgba::Tr("pause.resumed"));
+		}
+	}
+	if (!m_controller) {
+		m_linkPausedByMenu = m_linkPausedByLid = m_linkPausedByLoss = false;
+	}
+	if (state != 2) {
+		return;
+	}
+
+	// "End the game on the PC" from the 3DS menu (its save goes to the 3DS on the way out)
+	if (Link::Mgba::TakeStopRequest() && m_controller) {
+		m_linkPausedByLoss = false;
+		m_controller->stop();
+		linkShowMessage(Link::Mgba::Tr("stop.done"));
+	}
+	// a screenshot asked for on the 3DS
+	if (Link::Mgba::TakeScreenshotRequest()) {
+		if (m_controller) {
+			m_controller->screenshot();
+			Link::Mgba::SetStatusText(Link::Mgba::Tr3DS("shot.saved3ds"));
+		} else {
+			Link::Mgba::SetStatusText(Link::Mgba::Tr3DS("shot.nogame"));
+		}
+	}
+
+	// the 3DS always knows which game runs here (after reconnects, too): with a game it
+	// takes mGBA as the active emulator, buttons and picture go here
+	const uint32_t conn = Link::Mgba::ConnectionCount();
+	const QString game = linkRunningGame();
+	if (game != m_linkSentGame || conn != m_linkSentConn) {
+		m_linkSentGame = game;
+		m_linkSentConn = conn;
+		Link::Mgba::SendSession(game);
+	}
+	// after every (re)connect: which of the 3DS's GBA games are on the PC
+	if (conn != m_linkSyncedConn) {
+		m_linkSyncedConn = conn;
+		Link::Mgba::RequestOnPcSync();
+	}
+
+	// a game picked on the 3DS while one runs here: that one ends first (its save goes to the
+	// 3DS on the way out, before the new game's save is fetched - the same game picked again
+	// then starts with its newest save)
+	if (Link::Mgba::LaunchWaiting() && m_controller) {
+		m_linkPausedByLoss = m_linkPausedByMenu = m_linkPausedByLid = false;
+		m_controller->stop();
+		return;
+	}
+	// a game picked on the 3DS: ready once its ROM is here and its save is fetched
+	const QString saveDir = m_config->getOption("savegamePath");
+	const QString rom = Link::Mgba::SessionTick(this, saveDir);
+	if (rom.isEmpty()) {
+		return;
+	}
+	CoreController* controller = m_manager->loadGame(rom);
+	if (!controller) {
+		Link::Mgba::SendSession(game, true);
+		QMessageBox::critical(this, QStringLiteral("mGBA-Link"), tr("Could not load game. Are you sure it's in the correct format?"));
+		return;
+	}
+	const QString name = QFileInfo(rom).completeBaseName();
+	const QString dir = saveDir.isEmpty() ? QFileInfo(rom).path() : saveDir;
+	controller->setLinkGame(name);
+	Link::Mgba::SetActiveGame(name, QDir(dir).filePath(name + ".sav"));
+	// (the 3DS hears it now - also when it is the same game again)
+	m_linkSentGame = name;
+	Link::Mgba::GameChanged();
+	Link::Mgba::SendSession(name, true);
+	setController(controller, rom);
 }
 
 void Window::openStateWindow(LoadSave ls) {
@@ -1864,6 +2000,13 @@ void Window::setupMenu(QMenuBar* menubar) {
 		}, "link");
 		linkDisconnect->setEnabled(false);
 		m_actions.addSeparator("link");
+		Action* autoconnect = m_actions.addBooleanAction(Link::Mgba::Tr("menu.autoconnect"), "linkAutoconnect", [this](bool on) {
+			m_config->setQtOption("autoconnect", on, "link");
+		}, "link");
+		{
+			const QVariant v = m_config->getQtOption("autoconnect", "link");
+			autoconnect->setActive(v.isNull() || v.toBool());
+		}
 		Action* find = m_actions.addBooleanAction(Link::Mgba::Tr("menu.find3ds"), "linkFind3ds", [this](bool on) {
 			Link::Mgba::SetFind(on);
 			m_config->setQtOption("find3ds", on, "link");

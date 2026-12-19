@@ -50,6 +50,13 @@ CoreController::CoreController(mCore* core, QObject* parent)
 	GBASIODolphinCreate(&m_dolphin);
 #endif
 
+	// mGBA-Link: every time the game saved (the file is written then), the save for the 3DS
+	m_linkCallbacks.context = this;
+	m_linkCallbacks.savedataUpdated = [](void* context) {
+		static_cast<CoreController*>(context)->linkSaveNow();
+	};
+	core->addCoreCallbacks(core, &m_linkCallbacks);
+
 	m_resetActions.append([this]() {
 		if (m_autoload) {
 			mCoreLoadState(m_threadContext.core, 0, m_loadStateFlags);
@@ -121,6 +128,10 @@ CoreController::CoreController(mCore* core, QObject* parent)
 
 	m_threadContext.cleanCallback = [](mCoreThread* context) {
 		CoreController* controller = static_cast<CoreController*>(context->userData);
+
+		// mGBA-Link: the game ends - its save as it is now (a save made just before may not
+		// have reached the file yet, so nothing told about it)
+		controller->linkSaveNow();
 
 		if (controller->m_autosave) {
 			mCoreSaveState(context->core, 0, controller->m_saveStateFlags);
@@ -1182,6 +1193,18 @@ void CoreController::updateKeys() {
 		}, Qt::QueuedConnection);
 	}
 	m_threadContext.core->setKeys(m_threadContext.core, activeKeys);
+}
+
+void CoreController::linkSaveNow() {
+	if (m_linkGame.isEmpty() || platform() != mPLATFORM_GBA) {
+		return;
+	}
+	void* data = nullptr;
+	const size_t size = m_threadContext.core->savedataClone(m_threadContext.core, &data);
+	if (data && size) {
+		Link::Mgba::SaveData(m_linkGame, data, size);
+	}
+	free(data);
 }
 
 int CoreController::updateAutofire() {

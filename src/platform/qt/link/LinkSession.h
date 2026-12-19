@@ -52,6 +52,16 @@ public:
 
     // called by SaveManager whenever it wrote a save file (any thread)
     void OnSaveWritten(const std::string& localPath, const uint8_t* data, uint32_t len);
+    // mGBA-Link: the game started from the 3DS runs; `localSave`: mGBA's file for its save
+    void SetActiveGame(const std::string& game, const std::string& localSave);
+    // mGBA-Link: `game` saved (emulation thread); `data` as the 3DS keeps it. Only for the game
+    // started from the 3DS (a game ending after another was picked never writes for the new one)
+    void OnGameSaved(const std::string& game, const std::vector<uint8_t>& data);
+
+    // mGBA-Link: a save as the 3DS keeps it <-> as the PC file holds it (EEPROM byte order,
+    // mGBA's clock data). Everything the session compares, backs up and sends is the 3DS's form.
+    static std::function<void(std::vector<uint8_t>&)> ToLocal;
+    static std::function<void(std::vector<uint8_t>&)> ToRemote;
 
     // folders
     static std::string BaseDir();

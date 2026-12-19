@@ -180,6 +180,7 @@ public:
 
     // a game the user picked on the 3DS (fetched in the background)
     bool TakeLaunchRequest(LaunchRequest& out);
+    bool HasLaunchRequest() { std::lock_guard<std::mutex> lock(launchMutex); return haveLaunch; }
 
     // a question with two answers on the 3DS (A / B). `text`: lines separated
     // by '\n', the last two are the labels for A and B. The answer arrives
