@@ -187,6 +187,19 @@ private:
 
 	void updateTitle(float fps = -1);
 
+	// mGBA-Link: the connection to the 3DS (first player's window)
+	void linkSetup();
+	void linkTick();
+	void linkConnect();
+	QString linkTitleSuffix() const;
+	QStringList linkKnownHosts() const;
+	QStringList linkKnownConsoles() const;
+	void linkRememberHost(const QString& host);
+	void linkShowMessage(const QString& msg);
+	QTimer m_linkTimer;
+	int m_linkLastState = -1;
+	QString m_linkLastHost;
+
 	QString getFilters() const;
 	QString getFiltersArchive() const;
 

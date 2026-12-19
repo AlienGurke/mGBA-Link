@@ -10,6 +10,7 @@
 #include "LogController.h"
 #include "MultiplayerController.h"
 #include "Override.h"
+#include "link/LinkMgba.h"
 
 #include <QAbstractButton>
 #include <QDateTime>
@@ -1164,7 +1165,22 @@ void CoreController::updateKeys() {
 	int polledKeys = m_inputController->pollEvents() | updateAutofire();
 	int activeKeys = m_activeKeys | polledKeys;
 	activeKeys |= m_threadContext.core->getKeys(m_threadContext.core) & ~m_removedKeys;
+	// mGBA-Link: the buttons of the 3DS (only read - never waits for the network)
+	bool linkFastForward = false;
+	if (m_linkPort && platform() == mPLATFORM_GBA) {
+		uint32_t linkKeys = 0;
+		if (Link::Mgba::GbaKeys(linkKeys, linkFastForward)) {
+			activeKeys |= linkKeys;
+			polledKeys |= linkKeys;   // (gone again with the next frame when released)
+		}
+	}
 	m_removedKeys = polledKeys;
+	if (linkFastForward != m_linkFastForward) {
+		m_linkFastForward = linkFastForward;
+		QMetaObject::invokeMethod(this, [this, linkFastForward]() {
+			setFastForward(linkFastForward);
+		}, Qt::QueuedConnection);
+	}
 	m_threadContext.core->setKeys(m_threadContext.core, activeKeys);
 }
 
@@ -1191,6 +1207,12 @@ void CoreController::finishFrame() {
 
 		QMutexLocker locker(&m_bufferMutex);
 		memcpy(m_completeBuffer.data(), m_activeBuffer.constData(), width * height * BYTES_PER_PIXEL);
+		locker.unlock();
+		// mGBA-Link: the picture for the 3DS (a copy for its sender thread, at most every 8 ms)
+		if (m_linkPort && BYTES_PER_PIXEL == 4 && platform() == mPLATFORM_GBA) {
+			Link::Mgba::Frame(reinterpret_cast<const uint32_t*>(m_activeBuffer.constData()), width, height,
+			                  width, m_frameCounter);
+		}
 	}
 
 	{

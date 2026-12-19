@@ -420,6 +420,39 @@ if(QT_STATIC)
 		list(APPEND QT_LIBRARIES ${QT}::FontDatabaseSupport ${QT}::XcbQpa ${QT}::QWaylandIntegrationPlugin)
 	endif()
 endif()
+# mGBA-Link: the connection to the 3DS, ported from melonDS-Link (GPL-3.0-or-later, C++17;
+# lz4 is BSD-2-Clause, link/lz4/LICENSE)
+set(LINK_SOURCES
+	link/LinkActivity.cpp
+	link/LinkActivitySync.cpp
+	link/LinkClient.cpp
+	link/LinkH264.cpp
+	link/LinkLang.cpp
+	link/LinkMgba.cpp
+	link/LinkPacing.cpp
+	link/LinkSession.cpp
+	link/lz4/lz4.c)
+add_library(mgba-link-client STATIC ${LINK_SOURCES})
+set_target_properties(mgba-link-client PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_link_libraries(mgba-link-client PUBLIC ${QT}::Core ${QT}::Gui ${QT}::Widgets)
+if(WIN32)
+	# sockets, the 1 ms timer, WiFi priority classes (qos2.h)
+	target_link_libraries(mgba-link-client PUBLIC ws2_32 iphlpapi winmm qwave)
+	target_compile_definitions(mgba-link-client PRIVATE NOMINMAX)
+endif()
+# the picture as H.264 for the New 3DS (its hardware decoder), if OpenH264 is there; else tiles
+find_path(OPENH264_INCLUDE_DIR wels/codec_api.h)
+find_library(OPENH264_LIBRARY NAMES openh264)
+if(OPENH264_INCLUDE_DIR AND OPENH264_LIBRARY)
+	message(STATUS "mGBA-Link: H.264 with ${OPENH264_LIBRARY}")
+	target_include_directories(mgba-link-client PRIVATE ${OPENH264_INCLUDE_DIR})
+	target_link_libraries(mgba-link-client PRIVATE ${OPENH264_LIBRARY})
+	target_compile_definitions(mgba-link-client PRIVATE LINK_HAVE_OPENH264)
+else()
+	message(STATUS "mGBA-Link: no OpenH264 - the picture goes to the 3DS as tiles only")
+endif()
+target_link_libraries(${BINARY_NAME}-qt mgba-link-client)
+
 target_link_libraries(${BINARY_NAME}-qt ${PLATFORM_LIBRARY} ${BINARY_NAME} ${QT_LIBRARIES})
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "${CPACK_DEBIAN_PACKAGE_DEPENDS}" PARENT_SCOPE)
 

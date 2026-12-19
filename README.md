@@ -1,3 +1,12 @@
+mGBA-Link
+=========
+
+mGBA-Link is mGBA 0.10.5 connected to the 3DS homebrew app [3DS Link](https://github.com/AlienGurke/3DS-Link): the 3DS works as the controller (buttons, circle pad as D-pad, ZR fast forward) and shows the GBA picture on its bottom screen (H.264 on a New 3DS, tiles on any 3DS). Menu **3DS Link > Connect to 3DS...**. It needs a 3DS Link app that knows mGBA-Link (older apps are told to update). Save sync and ROMs from the 3DS come later.
+
+### Licence of mGBA-Link
+
+mGBA is MPL-2.0. The 3DS connection in `src/platform/qt/link/` is ported from [melonDS-Link](https://github.com/AlienGurke/melonDS-Link) and is GPL-3.0-or-later (text in `src/platform/qt/link/COPYING`); its LZ4 copy is BSD-2-Clause (`src/platform/qt/link/lz4/LICENSE`). MPL-2.0 allows combining its files with GPL code (section 3.3, mGBA's files are not marked "Incompatible With Secondary Licenses"), so the mGBA-Link program as a whole is distributed under the GPL-3.0-or-later, while mGBA's own files stay available under the MPL-2.0. Windows builds use OpenH264 (BSD-2-Clause, Cisco).
+
 mGBA
 ====
 

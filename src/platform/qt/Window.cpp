@@ -10,6 +10,8 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QStatusBar>
+#include <QInputDialog>
 #include <QPainter>
 #include <QScreen>
 #include <QWindow>
@@ -61,6 +63,7 @@
 #include "ShaderSelector.h"
 #include "ShortcutController.h"
 #include "LinkTheme.h"
+#include "link/LinkMgba.h"
 #include "TileView.h"
 #include "VideoProxy.h"
 #include "VideoView.h"
@@ -99,6 +102,9 @@ Window::Window(CoreManager* manager, ConfigController* config, int playerId, QWi
 	setFocusPolicy(Qt::StrongFocus);
 	setAcceptDrops(true);
 	setAttribute(Qt::WA_DeleteOnClose);
+	if (m_playerId == 0) {
+		linkSetup();
+	}
 	updateTitle();
 
 	m_logo.setDevicePixelRatio(m_screenWidget->devicePixelRatio());
@@ -920,6 +926,9 @@ void Window::gameStarted() {
 	reloadAudioDriver();
 	multiplayerChanged();
 	updateTitle();
+	if (m_playerId == 0) {
+		Link::Mgba::GameChanged();
+	}
 
 	m_hitUnimplementedBiosCall = false;
 	if (m_config->getOption("showFps", "1").toInt()) {
@@ -1006,6 +1015,9 @@ void Window::gameStopped() {
 	m_controller.reset();
 	detachWidget();
 	updateTitle();
+	if (m_playerId == 0) {
+		Link::Mgba::GameChanged();
+	}
 
 	if (m_pendingClose) {
 		m_display.reset();
@@ -1218,12 +1230,124 @@ void Window::updateTitle(float fps) {
 			}
 		}
 	}
+	const QString link = linkTitleSuffix();
 	if (title.isNull()) {
-		setWindowTitle(QStringLiteral("mGBA-Link"));
+		setWindowTitle(QStringLiteral("mGBA-Link") + link);
 	} else if (fps < 0) {
-		setWindowTitle(QStringLiteral("mGBA-Link - %1").arg(title));
+		setWindowTitle(QStringLiteral("mGBA-Link - %1").arg(title) + link);
 	} else {
-		setWindowTitle(QStringLiteral("mGBA-Link - %1 (%2 fps)").arg(title).arg(fps));
+		setWindowTitle(QStringLiteral("mGBA-Link - %1 (%2 fps)").arg(title).arg(fps) + link);
+	}
+}
+
+// mGBA-Link: the connection to the 3DS
+void Window::linkSetup() {
+	static bool initialized = false;
+	if (!initialized) {
+		initialized = true;
+		Link::Mgba::Init(ConfigController::configDir(), LinkTheme::german());
+	}
+	Link::Mgba::SetFind(m_config->getQtOption("find3ds", "link").toBool());
+	const QVariant h264 = m_config->getQtOption("h264", "link");
+	Link::Mgba::SetH264(h264.isNull() || h264.toBool());
+	Link::Mgba::SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
+	Link::Mgba::SetOnHostFound(this, [this](const QString& host, const QString& console) {
+		// a console found on the network: kept, so the search takes this 3DS again later
+		if (!console.isEmpty()) {
+			QStringList ids = linkKnownConsoles();
+			if (!ids.contains(console)) {
+				ids << console;
+				m_config->setQtOption("knownConsoles", ids.join(';'), "link");
+			}
+		}
+		linkRememberHost(host);
+	});
+	m_linkTimer.setInterval(100);
+	connect(&m_linkTimer, &QTimer::timeout, this, &Window::linkTick);
+	m_linkTimer.start();
+}
+
+QStringList Window::linkKnownHosts() const {
+	QStringList out;
+	const QString last = m_config->getQtOption("host", "link").toString();
+	if (!last.isEmpty()) {
+		out << last;
+	}
+	return out;
+}
+
+QStringList Window::linkKnownConsoles() const {
+	return m_config->getQtOption("knownConsoles", "link").toString().split(';', Qt::SkipEmptyParts);
+}
+
+void Window::linkRememberHost(const QString& host) {
+	m_config->setQtOption("host", host, "link");
+	Link::Mgba::SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
+}
+
+void Window::linkConnect() {
+	const QString last = m_config->getQtOption("host", "link").toString();
+	bool ok = false;
+	const QString host = QInputDialog::getText(this, QStringLiteral("mGBA-Link"), Link::Mgba::Tr("connect.prompt"),
+	                                           QLineEdit::Normal, last, &ok).trimmed();
+	if (!ok || host.isEmpty()) {
+		return;
+	}
+	linkRememberHost(host);
+	Link::Mgba::Connect(host);
+	linkShowMessage(Link::Mgba::Tr("connect.connecting").arg(host));
+	linkTick();
+}
+
+QString Window::linkTitleSuffix() const {
+	switch (m_linkLastState) {
+	case 2:
+		return QStringLiteral("  [3DS: %1]").arg(Link::Mgba::Tr("menu.state.connected"));
+	case 1:
+		return QStringLiteral("  [3DS: %1]").arg(Link::Mgba::Tr("menu.state.connecting"));
+	default:
+		return QString();
+	}
+}
+
+void Window::linkShowMessage(const QString& msg) {
+	if (m_controller && m_display) {
+		m_display->showMessage(msg);
+	} else {
+		statusBar()->showMessage(msg, 10000);
+		statusBar()->show();
+	}
+}
+
+void Window::linkTick() {
+	QString msg;
+	while (Link::Mgba::PopMessage(msg)) {
+		if (msg == Link::Mgba::Tr("client.oldapp")) {
+			// the 3DS app must be updated: said plainly, not only for a few seconds
+			QMessageBox::warning(this, QStringLiteral("mGBA-Link"), msg);
+		} else {
+			linkShowMessage(msg);
+		}
+	}
+	const int state = Link::Mgba::State();
+	const QString host = Link::Mgba::Host();
+	if (state != m_linkLastState || host != m_linkLastHost) {
+		m_linkLastState = state;
+		m_linkLastHost = host;
+		if (Action* a = m_actions.getAction("linkDisconnect")) {
+			a->setEnabled(state != 0);
+		}
+		if (Action* a = m_actions.getAction("linkConnect")) {
+			a->setVisibleName(state == 2 ? Link::Mgba::Tr("menu.connected").arg(host)
+			                  : state == 1 ? Link::Mgba::Tr("menu.connecting").arg(host)
+			                  : Link::Mgba::Tr("menu.connect"));
+		}
+		updateTitle();
+	}
+	// the status bar is only for messages while no game runs (gone when the message is)
+	QStatusBar* bar = findChild<QStatusBar*>(QString(), Qt::FindDirectChildrenOnly);
+	if (bar && bar->isVisible() && (m_controller || bar->currentMessage().isEmpty())) {
+		bar->hide();
 	}
 }
 
@@ -1730,6 +1854,49 @@ void Window::setupMenu(QMenuBar* menubar) {
 
 	// mGBA-Link: its own menu (the 3DS connection comes here)
 	m_actions.addMenu(QStringLiteral("3DS Link"), "link");
+	if (m_playerId == 0) {
+		m_actions.addAction(Link::Mgba::Tr("menu.connect"), "linkConnect", [this]() { linkConnect(); }, "link");
+		Action* linkDisconnect = m_actions.addAction(Link::Mgba::Tr("menu.disconnect"), "linkDisconnect", [this]() {
+			if (Link::Mgba::State() != 0) {
+				Link::Mgba::Disconnect();
+				linkShowMessage(Link::Mgba::Tr("connect.disconnected"));
+			}
+		}, "link");
+		linkDisconnect->setEnabled(false);
+		m_actions.addSeparator("link");
+		Action* find = m_actions.addBooleanAction(Link::Mgba::Tr("menu.find3ds"), "linkFind3ds", [this](bool on) {
+			Link::Mgba::SetFind(on);
+			m_config->setQtOption("find3ds", on, "link");
+		}, "link");
+		find->setActive(m_config->getQtOption("find3ds", "link").toBool());
+		m_actions.addMenu(Link::Mgba::Tr("menu.video"), "linkVideo", "link");
+		const bool h264 = m_config->getQtOption("h264", "link").isNull() || m_config->getQtOption("h264", "link").toBool();
+		m_actions.addAction(Link::Mgba::Tr("menu.video.h264"), "linkVideoH264", [this]() {
+			Link::Mgba::SetH264(true);
+			m_config->setQtOption("h264", true, "link");
+			if (Action* other = m_actions.getAction("linkVideoTiles")) {
+				other->setActive(false);
+			}
+		}, "linkVideo");
+		m_actions.addAction(Link::Mgba::Tr("menu.video.tiles"), "linkVideoTiles", [this]() {
+			Link::Mgba::SetH264(false);
+			m_config->setQtOption("h264", false, "link");
+			if (Action* other = m_actions.getAction("linkVideoH264")) {
+				other->setActive(false);
+			}
+		}, "linkVideo");
+		// (looked up again: adding actions may move them)
+		Action* videoH264 = m_actions.getAction("linkVideoH264");
+		Action* videoTiles = m_actions.getAction("linkVideoTiles");
+		videoH264->setExclusive();
+		videoTiles->setExclusive();
+		videoH264->setActive(h264);
+		videoTiles->setActive(!h264);
+		if (!Link::Mgba::H264Available()) {
+			videoH264->setEnabled(false);
+		}
+		m_actions.addSeparator("link");
+	}
 	m_actions.addAction(LinkTheme::german() ? QString::fromUtf8("Funktionen und Bedienung...") : QStringLiteral("Features and controls..."),
 	                    "linkHelp", [this]() { LinkTheme::showHelp(this); }, "link");
 
@@ -2069,6 +2236,7 @@ void Window::setController(CoreController* controller, const QString& fname) {
 	m_inputController.recalibrateAxes();
 	m_controller->setInputController(&m_inputController);
 	m_controller->setLogger(&m_log);
+	m_controller->setLinkPort(m_playerId == 0);
 
 	connect(this, &Window::shutdown, [this]() {
 		if (!m_controller) {

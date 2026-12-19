@@ -6,6 +6,8 @@
 #pragma once
 
 #include <QByteArray>
+
+#include <atomic>
 #include <QFile>
 #include <QList>
 #include <QMutex>
@@ -96,6 +98,9 @@ public:
 	QSize screenDimensions() const;
 	bool supportsFeature(Feature feature) const { return m_threadContext.core->supportsFeature(m_threadContext.core, static_cast<mCoreFeature>(feature)); }
 	bool hardwareAccelerated() const { return m_hwaccel; }
+	// mGBA-Link: this game takes the 3DS's buttons and sends its picture to the 3DS (the first
+	// player's window only)
+	void setLinkPort(bool on) { m_linkPort = on; }
 
 	void loadConfig(ConfigController*);
 
@@ -270,6 +275,9 @@ private:
 #endif
 	int m_moreFrames = -1;
 	QMutex m_bufferMutex;
+
+	std::atomic<bool> m_linkPort{false};
+	bool m_linkFastForward = false;   // (emulation thread) the 3DS holds fast forward
 
 	int m_activeKeys = 0;
 	int m_removedKeys = 0;

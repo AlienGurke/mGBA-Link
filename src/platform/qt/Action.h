@@ -61,10 +61,13 @@ public slots:
 	void trigger(bool = true);
 	void setEnabled(bool = true);
 	void setActive(bool = true);
+	// mGBA-Link: a menu text that changes (the connection state)
+	void setVisibleName(const QString&);
 
 signals:
 	void enabled(bool);
 	void activated(bool);
+	void visibleNameChanged(const QString&);
 
 private:
 	bool m_enabled = true;

@@ -101,6 +101,7 @@ void ActionMapper::rebuildMenu(const QString& menu, QMenu* qmenu, QWidget* conte
 			}
 		});
 		QObject::connect(action, &Action::enabled, qaction, &QAction::setEnabled);
+		QObject::connect(action, &Action::visibleNameChanged, qaction, &QAction::setText);
 		QObject::connect(action, &Action::activated, [qaction, action](bool active) {
 			if (qaction->isCheckable()) {
 				qaction->setChecked(active);
