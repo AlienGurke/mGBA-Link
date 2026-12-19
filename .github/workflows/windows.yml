@@ -66,7 +66,12 @@ jobs:
         $env:PATH = "C:\Windows\system32;C:\Windows"
         $env:QT_FORCE_STDERR_LOGGING = "1"
         $env:QT_DEBUG_PLUGINS = "1"
-        $p = Start-Process -FilePath "out\mGBA.exe" -WorkingDirectory "out" -PassThru -RedirectStandardError "start-err.txt" -RedirectStandardOutput "start-out.txt"
+        # (a copy, portable: the runner has no OpenGL, so the test takes Qt's own drawing - on a
+        # PC with a graphics card mGBA uses OpenGL as usual)
+        Copy-Item -Recurse out outtest
+        New-Item -ItemType File outtest\portable.ini | Out-Null
+        Set-Content outtest\qt.ini "[General]`r`ndisplayDriver=0"
+        $p = Start-Process -FilePath "outtest\mGBA.exe" -WorkingDirectory "outtest" -PassThru -RedirectStandardError "start-err.txt" -RedirectStandardOutput "start-out.txt"
         Start-Sleep -Seconds 15
         if ($p.HasExited) {
           Get-Content start-err.txt -ErrorAction SilentlyContinue | Select-Object -Last 60
