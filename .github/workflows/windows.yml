@@ -22,8 +22,8 @@ jobs:
           git make
         pacboy: >-
           cmake:p gcc:p pkgconf:p ninja:p
-          qt6-base:p qt6-multimedia:p qt6-tools:p qt6-translations:p
-          SDL2:p libzip:p libepoxy:p libpng:p zlib:p sqlite3:p ntldd:p
+          qt5-base:p qt5-multimedia:p qt5-tools:p qt5-translations:p
+          SDL2:p libzip:p minizip:p libelf:p libepoxy:p libpng:p zlib:p sqlite3:p ntldd:p
     - name: Configure
       run: >-
         cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -34,9 +34,10 @@ jobs:
     - name: Package (exe with its DLLs)
       run: |
         mkdir -p out
-        cp "$(find build -name 'mGBA.exe' | head -1)" out/
+        exe=$(find build -iname 'mgba*.exe' | head -1); echo "exe: $exe"; cp "$exe" out/mGBA.exe
         find build -maxdepth 1 -name '*.dll' -exec cp {} out/ \;
-        windeployqt6 --release --no-translations --dir out out/mGBA.exe || windeployqt-qt6 --release --no-translations --dir out out/mGBA.exe
+        ls build/*.exe build/qt/*.exe 2>/dev/null || true
+        for w in windeployqt-qt5 windeployqt; do command -v $w && { $w --release --no-translations --dir out out/mGBA.exe; break; }; done
         # the remaining DLLs from MSYS2
         for i in 1 2 3; do
           for f in out/*.exe out/*.dll; do
