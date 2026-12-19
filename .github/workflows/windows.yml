@@ -41,7 +41,7 @@ jobs:
         # the remaining DLLs from MSYS2
         set +e
         for i in 1 2 3; do
-          for f in out/*.exe out/*.dll; do
+          for f in out/*.exe out/*.dll out/*/*.dll; do
             ntldd -R "$f" 2>/dev/null | grep -i ucrt64 | sed -E 's/.*=> ([^ ]+).*/\1/' | while read -r d; do
               d=$(cygpath -u "$d"); [ -f "out/$(basename "$d")" ] || cp "$d" out/ || echo "missing: $d"
             done
@@ -49,6 +49,20 @@ jobs:
         done
         ls out
         test -f out/mGBA.exe && test -f out/Qt5Core.dll && test -f out/platforms/qwindows.dll
+    # the packaged exe must start on a plain Windows (only the files in out, no MSYS2 in the PATH)
+    - name: Start test (outside MSYS2)
+      shell: pwsh
+      run: |
+        $env:PATH = "C:\Windows\system32;C:\Windows"
+        $p = Start-Process -FilePath "out\mGBA.exe" -WorkingDirectory "out" -PassThru
+        Start-Sleep -Seconds 15
+        if ($p.HasExited) {
+          Write-Host ("mGBA.exe ended after start, exit code " + $p.ExitCode + (" (0x{0:X8})" -f $p.ExitCode))
+          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-2)} -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List TimeCreated, ProviderName, Message
+          exit 1
+        }
+        Write-Host "mGBA.exe still running after 15 s: ok"
+        Stop-Process -Id $p.Id -Force
     - uses: actions/upload-artifact@v4
       with:
         name: mGBA-Link-windows-x86_64
