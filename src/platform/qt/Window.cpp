@@ -986,6 +986,11 @@ void Window::gameStarted() {
 }
 
 void Window::gameStopped() {
+	if (m_playerId == 0) {
+		// mGBA-Link: its last save is on its way to the 3DS already (when it ended); the next
+		// game here is not the 3DS's unless it starts one
+		Link::Mgba::ClearActiveGame();
+	}
 	for (Action* action : m_platformActions) {
 		action->setEnabled(true);
 	}
@@ -1377,7 +1382,7 @@ void Window::linkGames(int state) {
 	// the 3DS went away (WiFi gone, app closed) during a game it started: paused, so nothing
 	// happens without a controller; on when the player is back in the game on the 3DS
 	static int lastState = 0;
-	if (lastState == 2 && state == 1 && fromLink && running) {
+	if (lastState == 2 && state == 1 && fromLink && (running || m_linkPausedByLid || m_linkPausedByMenu)) {
 		m_controller->setPaused(true);
 		m_linkPausedByLoss = true;
 		linkShowMessage(Link::Mgba::Tr("pause.paused"));
@@ -1394,8 +1399,10 @@ void Window::linkGames(int state) {
 			linkShowMessage(Link::Mgba::Tr("pause.resumed"));
 		}
 	}
-	// the 3DS Link menu is open and its setting says: pause meanwhile (no message)
-	const bool menu = Link::Mgba::MenuPause();
+	// the 3DS Link menu is open and its setting says: pause meanwhile (no message) - while the
+	// 3DS plays the game here (not when another emulator is the active one there)
+	const bool active = Link::Mgba::ActiveOn3ds();
+	const bool menu = active && Link::Mgba::MenuPause();
 	if (menu && !m_linkPausedByMenu && m_controller && !m_controller->isPaused()) {
 		m_controller->setPaused(true);
 		m_linkPausedByMenu = true;
@@ -1406,7 +1413,7 @@ void Window::linkGames(int state) {
 		}
 	}
 	// closed: paused until it is opened again
-	const bool lid = Link::Mgba::LidClosed();
+	const bool lid = active && Link::Mgba::LidClosed();
 	if (lid && !m_linkPausedByLid && m_controller && !m_controller->isPaused()) {
 		m_controller->setPaused(true);
 		m_linkPausedByLid = true;
@@ -1459,9 +1466,13 @@ void Window::linkGames(int state) {
 	// a game picked on the 3DS while one runs here: that one ends first (its save goes to the
 	// 3DS on the way out, before the new game's save is fetched - the same game picked again
 	// then starts with its newest save)
-	if (Link::Mgba::LaunchWaiting() && m_controller) {
-		m_linkPausedByLoss = m_linkPausedByMenu = m_linkPausedByLid = false;
-		m_controller->stop();
+	if (m_controller) {
+		if (Link::Mgba::LaunchWaiting() || Link::Mgba::Preparing()) {
+			m_linkPausedByLoss = m_linkPausedByMenu = m_linkPausedByLid = false;
+			m_controller->stop();
+		}
+		// (prepared and started only once no game runs here: the new one never reads a save
+		// the old one has not written yet)
 		return;
 	}
 	// a game picked on the 3DS: ready once its ROM is here and its save is fetched

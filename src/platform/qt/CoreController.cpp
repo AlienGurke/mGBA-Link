@@ -53,7 +53,7 @@ CoreController::CoreController(mCore* core, QObject* parent)
 	// mGBA-Link: every time the game saved (the file is written then), the save for the 3DS
 	m_linkCallbacks.context = this;
 	m_linkCallbacks.savedataUpdated = [](void* context) {
-		static_cast<CoreController*>(context)->linkSaveNow();
+		static_cast<CoreController*>(context)->linkSaveNow(false);
 	};
 	core->addCoreCallbacks(core, &m_linkCallbacks);
 
@@ -77,6 +77,14 @@ CoreController::CoreController(mCore* core, QObject* parent)
 		}
 
 		controller->updateFastForward();
+
+		// mGBA-Link: a game started from the 3DS must run with the save fetched from there
+		if (!controller->m_linkGame.isEmpty() && context->core->platform(context->core) == mPLATFORM_GBA) {
+			void* data = nullptr;
+			const size_t size = context->core->savedataClone(context->core, &data);
+			Link::Mgba::CheckStartSave(controller->m_linkGame, data, size);
+			free(data);
+		}
 
 		if (controller->m_multiplayer) {
 			controller->m_multiplayer->attachGame(controller);
@@ -129,9 +137,10 @@ CoreController::CoreController(mCore* core, QObject* parent)
 	m_threadContext.cleanCallback = [](mCoreThread* context) {
 		CoreController* controller = static_cast<CoreController*>(context->userData);
 
-		// mGBA-Link: the game ends - its save as it is now (a save made just before may not
-		// have reached the file yet, so nothing told about it)
-		controller->linkSaveNow();
+		// mGBA-Link: the game ends - a save it made just now, not yet in the file (so nothing
+		// told about it), goes to the 3DS too. Only if it wrote since: an unchanged save, a blank
+		// one or a save state's is never sent from here
+		controller->linkSaveNow(true);
 
 		if (controller->m_autosave) {
 			mCoreSaveState(context->core, 0, controller->m_saveStateFlags);
@@ -1195,10 +1204,18 @@ void CoreController::updateKeys() {
 	m_threadContext.core->setKeys(m_threadContext.core, activeKeys);
 }
 
-void CoreController::linkSaveNow() {
+void CoreController::linkSaveNow(bool onlyIfWritten) {
 	if (m_linkGame.isEmpty() || platform() != mPLATFORM_GBA) {
 		return;
 	}
+#ifdef M_CORE_GBA
+	if (onlyIfWritten) {
+		const GBA* gba = static_cast<const GBA*>(m_threadContext.core->board);
+		if (!gba->memory.savedata.dirty || gba->memory.savedata.maskWriteback) {
+			return;
+		}
+	}
+#endif
 	void* data = nullptr;
 	const size_t size = m_threadContext.core->savedataClone(m_threadContext.core, &data);
 	if (data && size) {

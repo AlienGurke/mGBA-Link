@@ -1068,6 +1068,28 @@ void Session::SetActiveGame(const std::string& game, const std::string& localSav
         Link::Get().PostMessage(TrS("save.otherplace"));
 }
 
+bool Session::CheckStartSave(const std::string& game, const std::vector<uint8_t>& data)
+{
+    {
+        std::lock_guard<std::mutex> lock(activeMutex);
+        if (activeGameName.empty() || game != activeGameName) return true;
+    }
+    const std::string synced = SyncedHash(game);
+    if (synced.empty() || data.empty()) return true;   // (no save on the 3DS, or the type not known yet)
+    if (hashOf(data.data(), data.size()) == synced) return true;
+    // the game did not load the save fetched from the 3DS (another file?): none of its saves
+    // may go to the 3DS
+    {
+        std::lock_guard<std::mutex> lock(activeMutex);
+        activeLocalSave.clear();
+        activeRemoteSave.clear();
+        activeGameName.clear();
+    }
+    Log("Spielstand beim Start nicht der vom 3DS (" + game + ") - kein Abgleich für dieses Spiel");
+    Link::Get().PostMessage(TrS("save.otherplace"));
+    return false;
+}
+
 void Session::OnGameSaved(const std::string& game, const std::vector<uint8_t>& data)
 {
     std::string remote;
@@ -1183,11 +1205,13 @@ void Session::uploader()
         // on the 3DS itself while this waited, e.g. after the WiFi dropped), it is not
         // overwritten - its backup goes to the PC and this upload is dropped
         bool conflict = false;
+        bool checked = false;   // (the 3DS's save read for the checks: else nothing is written)
         if (job.backedUp && Link::Get().GetState() == State::Connected)
         {
             bool haveRemote = false;
             std::vector<uint8_t> remoteData;
-            if (readRemote(job.remote, haveRemote, remoteData) && haveRemote)
+            checked = readRemote(job.remote, haveRemote, remoteData);
+            if (checked && haveRemote)
             {
                 const std::string hR = hashOf(remoteData.data(), remoteData.size());
                 if (remoteData.size() != job.data.size())
@@ -1216,7 +1240,7 @@ void Session::uploader()
             upCv.notify_all();
             continue;
         }
-        bool ok = job.backedUp && uploadNow(job.remote, job.data);
+        bool ok = job.backedUp && checked && uploadNow(job.remote, job.data);
         if (!job.backedUp) Log("Spielstand nicht auf den 3DS geschrieben: das Backup davor ging nicht (" + game + ")");
         {
             double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - u0).count();

@@ -57,6 +57,10 @@ public:
     // mGBA-Link: `game` saved (emulation thread); `data` as the 3DS keeps it. Only for the game
     // started from the 3DS (a game ending after another was picked never writes for the new one)
     void OnGameSaved(const std::string& game, const std::vector<uint8_t>& data);
+    // mGBA-Link: the started game's save (as the 3DS keeps it) must be the one fetched from the
+    // 3DS; if not, its saves stay on the PC (false)
+    bool CheckStartSave(const std::string& game, const std::vector<uint8_t>& data);
+    bool Preparing() const { return preparing.load(); }
 
     // mGBA-Link: a save as the 3DS keeps it <-> as the PC file holds it (EEPROM byte order,
     // mGBA's clock data). Everything the session compares, backs up and sends is the 3DS's form.

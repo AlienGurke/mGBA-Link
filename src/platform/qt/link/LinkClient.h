@@ -126,6 +126,7 @@ public:
     }
     // this build can send H.264 (OpenH264 is in it)
     static bool H264Available() { return H264Encoder::Available(); }
+    bool IsIdle() const { return idle.load(); }   // another emulator is the active one on the 3DS
     bool WantsVideo() const { return state.load() == State::Connected && videoWanted.load() && (!bottomOff.load() || WantsTop()) && !lidClosed.load() && !idle.load(); }
     // the 3DS shows the top screen as well (New 3DS, H.264)
     bool WantsTop() const { return topWanted.load() && (h264Capable.load() || tileTop.load()); }

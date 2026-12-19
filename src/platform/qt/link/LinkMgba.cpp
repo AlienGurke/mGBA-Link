@@ -178,6 +178,18 @@ void SaveData(const QString& game, const void* data, size_t len)
     Session::Get().OnGameSaved(game.toStdString(), d);
 }
 
+void CheckStartSave(const QString& game, const void* data, size_t len)
+{
+    if (game.isEmpty()) return;
+    std::vector<uint8_t> d;
+    if (data && len) d.assign((const uint8_t*)data, (const uint8_t*)data + len);
+    toRemote(d);
+    Session::Get().CheckStartSave(game.toStdString(), d);
+}
+
+bool Preparing() { return Session::Get().Preparing(); }
+bool ActiveOn3ds() { return Get().GetState() == State::Connected && !Get().IsIdle(); }
+
 void SendSession(const QString& running, bool launchDone)
 {
     Session::Get().SendSession(running.toStdString(), launchDone);

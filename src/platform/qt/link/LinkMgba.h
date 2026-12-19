@@ -65,6 +65,12 @@ void ClearActiveGame();
 // it ends). Only for the game started from the 3DS; written to the 3DS (backup first, checked)
 // unless the 3DS has it already
 void SaveData(const QString& game, const void* data, size_t len);
+// the game started from the 3DS runs: its save in memory must be the one fetched (emulation thread)
+void CheckStartSave(const QString& game, const void* data, size_t len);
+// a game picked on the 3DS is being prepared (ROM copy, save)
+bool Preparing();
+// mGBA is the active emulator on the 3DS (gets its buttons)
+bool ActiveOn3ds();
 // the 3DS hears which game runs here ("" = none); launchDone: the start it asked for is handled
 void SendSession(const QString& running, bool launchDone = false);
 // tell the 3DS which of its GBA games are on the PC (after a connect)

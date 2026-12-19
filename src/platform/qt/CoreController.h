@@ -283,7 +283,7 @@ private:
 	std::atomic<bool> m_linkPort{false};
 	QString m_linkGame;   // (set before the core thread runs, read there)
 	mCoreCallbacks m_linkCallbacks = {};
-	void linkSaveNow();   // (emulation thread) the save as it is now, for the 3DS
+	void linkSaveNow(bool onlyIfWritten);   // (emulation thread) the save as it is now, for the 3DS
 	bool m_linkFastForward = false;   // (emulation thread) the 3DS holds fast forward
 
 	int m_activeKeys = 0;
