@@ -135,6 +135,9 @@ ConfigController::ConfigController(QObject* parent)
 	mCoreConfigSetDefaultIntValue(&m_config, "sgb.borders", 1);
 	mCoreConfigSetDefaultIntValue(&m_config, "gb.colors", GB_COLORS_CGB);
 #endif
+	// mGBA-Link defaults (each can be changed in the settings)
+	mCoreConfigSetDefaultFloatValue(&m_config, "fastForwardRatio", 3.0f);
+	mCoreConfigSetDefaultIntValue(&m_config, "pauseOnMinimize", 1);
 	mCoreConfigMap(&m_config, &m_opts);
 
 	mSubParserGraphicsInit(&m_subparsers[0], &m_graphicsOpts);

@@ -43,6 +43,8 @@ SettingsView::SettingsView(ConfigController* controller, InputController* inputC
 	m_pageIndex[Page::BIOS] = 6;
 	m_pageIndex[Page::PATHS] = 7;
 	m_pageIndex[Page::LOGGING] = 8;
+	// mGBA-Link: no updates of the normal mGBA (they would replace this build)
+	m_ui.tabs->item(m_pageIndex[Page::UPDATE])->setHidden(true);
 
 #ifdef M_CORE_GB
 	m_pageIndex[Page::GB] = 9;

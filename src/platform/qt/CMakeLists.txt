@@ -75,6 +75,7 @@ if(QT_TYPE STREQUAL STATIC_LIBRARY)
 endif()
 
 set(SOURCE_FILES
+	LinkTheme.cpp
 	AboutScreen.cpp
 	AbstractUpdater.cpp
 	Action.cpp

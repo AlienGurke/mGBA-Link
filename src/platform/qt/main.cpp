@@ -9,6 +9,7 @@
 
 #include "ConfigController.h"
 #include "GBAApp.h"
+#include "LinkTheme.h"
 #include "Window.h"
 
 #include <mgba/core/version.h>
@@ -94,6 +95,7 @@ int main(int argc, char* argv[]) {
 #endif
 
 	GBAApp application(argc, argv, &configController);
+	QGBA::LinkTheme::apply(&application); // mGBA-Link: dark look
 
 #ifndef Q_OS_MAC
 	QApplication::setWindowIcon(QIcon(":/res/mgba-256.png"));

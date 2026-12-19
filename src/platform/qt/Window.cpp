@@ -60,6 +60,7 @@
 #include "SensorView.h"
 #include "ShaderSelector.h"
 #include "ShortcutController.h"
+#include "LinkTheme.h"
 #include "TileView.h"
 #include "VideoProxy.h"
 #include "VideoView.h"
@@ -1726,6 +1727,11 @@ void Window::setupMenu(QMenuBar* menubar) {
 	addGameAction(tr("Stop debug video log"), "stopVL", [this]() {
 		m_controller->endVideoLog();
 	}, "tools");
+
+	// mGBA-Link: its own menu (the 3DS connection comes here)
+	m_actions.addMenu(QStringLiteral("3DS Link"), "link");
+	m_actions.addAction(LinkTheme::german() ? QString::fromUtf8("Funktionen und Bedienung...") : QStringLiteral("Features and controls..."),
+	                    "linkHelp", [this]() { LinkTheme::showHelp(this); }, "link");
 
 	m_actions.addHiddenAction(tr("Exit fullscreen"), "exitFullScreen", this, &Window::exitFullScreen, "frame", QKeySequence("Esc"));
 
