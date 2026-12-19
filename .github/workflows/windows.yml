@@ -48,7 +48,8 @@ jobs:
           done
         done
         ls out
-        test -f out/mGBA.exe && test -f out/Qt5Core.dll && test -f out/platforms/qwindows.dll    - uses: actions/upload-artifact@v4
+        test -f out/mGBA.exe && test -f out/Qt5Core.dll && test -f out/platforms/qwindows.dll
+    - uses: actions/upload-artifact@v4
       with:
         name: mGBA-Link-windows-x86_64
         path: out
