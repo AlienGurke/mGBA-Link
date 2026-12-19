@@ -1251,7 +1251,7 @@ void CoreController::finishFrame() {
 		// mGBA-Link: the picture for the 3DS (a copy for its sender thread, at most every 8 ms)
 		if (m_linkPort && BYTES_PER_PIXEL == 4 && platform() == mPLATFORM_GBA) {
 			Link::Mgba::Frame(reinterpret_cast<const uint32_t*>(m_activeBuffer.constData()), width, height,
-			                  width, m_frameCounter);
+			                  width, m_frameCounter, m_fastForward || m_fastForwardForced);
 		}
 	}
 

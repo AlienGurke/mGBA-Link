@@ -266,7 +266,7 @@ void emuFrameDone(int64_t now)
 }
 }
 
-void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame)
+void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame, bool fastForward)
 {
     const int64_t t0 = nowUs();
     emuFrameDone(t0);
@@ -274,12 +274,13 @@ void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride,
     Client& c = Get();
     if (!c.WantsVideo()) return;
     struct Count { int64_t t0; ~Count() { const int64_t d = nowUs() - t0; g_emu.picUs += d; g_emu.picCalls++; g_emu.picMaxUs = std::max(g_emu.picMaxUs, d); } } count { t0 };
-    // at most every 8 ms (as melonDS-Link): fast forward makes far more frames than the WiFi takes
-    using namespace std::chrono;
-    static std::atomic<int64_t> last { 0 };
-    const int64_t now = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
-    if (now - last.load(std::memory_order_relaxed) < 8000) return;
-    last.store(now, std::memory_order_relaxed);
+    // every frame at normal speed: mGBA makes them in small bursts (two within a few ms, as
+    // the sound takes them) - a time limit dropped every second one of those and the 3DS got
+    // about 30 pictures a second. The pictures carry the frame number, so the 3DS shows them
+    // evenly. Fast forward: at most every 8 ms (far more frames than the WiFi takes)
+    static int64_t last = 0;   // (emulation thread)
+    if (fastForward && t0 - last < 8000) return;
+    last = t0;
     c.SubmitGba(px, false, frame, stride);
 }
 

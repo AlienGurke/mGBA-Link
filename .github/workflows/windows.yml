@@ -27,14 +27,19 @@ jobs:
     - name: Configure
       run: >-
         cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-        -DBUILD_QT=ON -DBUILD_STATIC=ON -DBUILD_SHARED=OFF -DBUILD_SDL=OFF -DBUILD_TEST=OFF -DBUILD_SUITE=OFF -DBUILD_CINEMA=OFF
+        -DBUILD_QT=ON -DBUILD_STATIC=ON -DBUILD_SHARED=OFF -DBUILD_SDL=ON -DBUILD_TEST=OFF -DBUILD_SUITE=OFF -DBUILD_CINEMA=OFF
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DUSE_FFMPEG=OFF -DUSE_LUA=OFF -DUSE_DISCORD_RPC=OFF -DUSE_EDITLINE=OFF
     - name: Build
       run: cmake --build build -j4
     - name: Package (exe with its DLLs)
       run: |
         mkdir -p out
-        exe=$(find build -iname 'mgba*.exe' | head -1); echo "exe: $exe"; cp "$exe" out/mGBA.exe
+        # the Qt program (BUILD_SDL also makes the SDL one: not shipped; SDL is for the Qt
+        # program's sound and game controllers, as in the official mGBA)
+        exe=build/mGBA.exe; echo "exe: $exe"; cp "$exe" out/mGBA.exe
+        # the picture filters (Settings > Display > Shaders), as in the official mGBA
+        cp -r res/shaders out/shaders
+        cp res/nointro.dat out/   # (game names)
         find build -maxdepth 1 -name '*.dll' -exec cp {} out/ \;
         ls build/*.exe build/qt/*.exe 2>/dev/null || true
         for w in windeployqt-qt5 windeployqt; do command -v $w && { $w --release --no-translations --no-angle --no-opengl-sw --dir out out/mGBA.exe || true; break; }; done
@@ -48,7 +53,7 @@ jobs:
           done
         done
         ls out
-        test -f out/mGBA.exe && test -f out/Qt5Core.dll && test -f out/platforms/qwindows.dll
+        test -f out/mGBA.exe && test -f out/Qt5Core.dll && test -f out/platforms/qwindows.dll && test -f out/SDL2.dll && test -d out/shaders
     # the packaged exe must start on a plain Windows (only the files in out, no MSYS2 in the PATH)
     - name: Start test (outside MSYS2)
       shell: pwsh

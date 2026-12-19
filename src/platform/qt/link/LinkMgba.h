@@ -49,7 +49,8 @@ bool GbaKeys(uint32_t& keys, bool& fastForward);
 
 // the GBA frame for the 3DS (emulation thread, after each frame): at most every 8 ms,
 // only while the 3DS wants a picture. `px`: 32 bit, R in the low byte (mGBA's color_t)
-void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame);
+// `fastForward`: then at most every 8 ms (more than the WiFi takes); else every frame
+void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame, bool fastForward);
 
 // --- games started from the 3DS (UI thread unless said otherwise) ---
 // regularly: a game picked on the 3DS is prepared (ROM copied once, save fetched, with a
