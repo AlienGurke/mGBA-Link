@@ -39,15 +39,16 @@ jobs:
         ls build/*.exe build/qt/*.exe 2>/dev/null || true
         for w in windeployqt-qt5 windeployqt; do command -v $w && { $w --release --no-translations --no-angle --no-opengl-sw --dir out out/mGBA.exe || true; break; }; done
         # the remaining DLLs from MSYS2
+        set +e
         for i in 1 2 3; do
           for f in out/*.exe out/*.dll; do
             ntldd -R "$f" 2>/dev/null | grep -i ucrt64 | sed -E 's/.*=> ([^ ]+).*/\1/' | while read -r d; do
-              d=$(cygpath -u "$d"); [ -f "out/$(basename "$d")" ] || cp "$d" out/
+              d=$(cygpath -u "$d"); [ -f "out/$(basename "$d")" ] || cp "$d" out/ || echo "missing: $d"
             done
           done
         done
         ls out
-    - uses: actions/upload-artifact@v4
+        test -f out/mGBA.exe && test -f out/Qt5Core.dll && test -f out/platforms/qwindows.dll    - uses: actions/upload-artifact@v4
       with:
         name: mGBA-Link-windows-x86_64
         path: out
