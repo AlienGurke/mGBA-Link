@@ -37,7 +37,7 @@ jobs:
         exe=$(find build -iname 'mgba*.exe' | head -1); echo "exe: $exe"; cp "$exe" out/mGBA.exe
         find build -maxdepth 1 -name '*.dll' -exec cp {} out/ \;
         ls build/*.exe build/qt/*.exe 2>/dev/null || true
-        for w in windeployqt-qt5 windeployqt; do command -v $w && { $w --release --no-translations --dir out out/mGBA.exe; break; }; done
+        for w in windeployqt-qt5 windeployqt; do command -v $w && { $w --release --no-translations --no-angle --no-opengl-sw --dir out out/mGBA.exe || true; break; }; done
         # the remaining DLLs from MSYS2
         for i in 1 2 3; do
           for f in out/*.exe out/*.dll; do
