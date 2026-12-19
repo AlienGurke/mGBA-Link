@@ -54,9 +54,13 @@ jobs:
       shell: pwsh
       run: |
         $env:PATH = "C:\Windows\system32;C:\Windows"
-        $p = Start-Process -FilePath "out\mGBA.exe" -WorkingDirectory "out" -PassThru
+        $env:QT_FORCE_STDERR_LOGGING = "1"
+        $env:QT_DEBUG_PLUGINS = "1"
+        $p = Start-Process -FilePath "out\mGBA.exe" -WorkingDirectory "out" -PassThru -RedirectStandardError "start-err.txt" -RedirectStandardOutput "start-out.txt"
         Start-Sleep -Seconds 15
         if ($p.HasExited) {
+          Get-Content start-err.txt -ErrorAction SilentlyContinue | Select-Object -Last 60
+          Get-Content start-out.txt -ErrorAction SilentlyContinue | Select-Object -Last 20
           Write-Host ("mGBA.exe ended after start, exit code " + $p.ExitCode + (" (0x{0:X8})" -f $p.ExitCode))
           Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-2)} -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List TimeCreated, ProviderName, Message
           exit 1
