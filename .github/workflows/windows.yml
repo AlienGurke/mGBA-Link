@@ -43,6 +43,9 @@ jobs:
         find build -maxdepth 1 -name '*.dll' -exec cp {} out/ \;
         ls build/*.exe build/qt/*.exe 2>/dev/null || true
         for w in windeployqt-qt5 windeployqt; do command -v $w && { $w --release --no-translations --no-angle --no-opengl-sw --dir out out/mGBA.exe || true; break; }; done
+        # MSYS2's SDL2 is sdl2-compat: it loads SDL3.dll at run time (not a link-time
+        # dependency, so the scan below would not find it)
+        [ -f /ucrt64/bin/SDL3.dll ] && cp /ucrt64/bin/SDL3.dll out/
         # the remaining DLLs from MSYS2
         set +e
         for i in 1 2 3; do
@@ -54,6 +57,8 @@ jobs:
         done
         ls out
         test -f out/mGBA.exe && test -f out/Qt5Core.dll && test -f out/platforms/qwindows.dll && test -f out/SDL2.dll && test -d out/shaders
+        # (sdl2-compat without SDL3 shows "Failed loading SDL3 library" and mGBA does not start)
+        if [ -f /ucrt64/bin/SDL3.dll ]; then test -f out/SDL3.dll; fi
     # the packaged exe must start on a plain Windows (only the files in out, no MSYS2 in the PATH)
     - name: Start test (outside MSYS2)
       shell: pwsh
@@ -70,7 +75,18 @@ jobs:
           Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-2)} -ErrorAction SilentlyContinue | Select-Object -First 5 | Format-List TimeCreated, ProviderName, Message
           exit 1
         }
-        Write-Host "mGBA.exe still running after 15 s: ok"
+        # running is not enough: an error box keeps the process alive too - its main window must
+        # be mGBA-Link's
+        $p.Refresh()
+        $title = $p.MainWindowTitle
+        Write-Host ("main window: '" + $title + "'")
+        if (-not $title.StartsWith("mGBA-Link")) {
+          Get-Content start-err.txt -ErrorAction SilentlyContinue | Select-Object -Last 60
+          Stop-Process -Id $p.Id -Force
+          Write-Host "mGBA.exe runs, but its window is not mGBA-Link's (an error box?)"
+          exit 1
+        }
+        Write-Host "mGBA.exe still running after 15 s with its window: ok"
         Stop-Process -Id $p.Id -Force
     - uses: actions/upload-artifact@v4
       with:
