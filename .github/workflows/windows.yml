@@ -23,7 +23,7 @@ jobs:
         pacboy: >-
           cmake:p gcc:p pkgconf:p ninja:p
           qt5-base:p qt5-multimedia:p qt5-tools:p qt5-translations:p
-          SDL2:p libzip:p minizip:p libelf:p libepoxy:p libpng:p zlib:p sqlite3:p ntldd:p
+          SDL2:p libzip:p libelf:p libepoxy:p libpng:p zlib:p sqlite3:p ntldd:p
     - name: Configure
       run: >-
         cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
