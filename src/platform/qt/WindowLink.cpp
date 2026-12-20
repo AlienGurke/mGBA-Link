@@ -202,7 +202,7 @@ void Window::linkApplySettings() {
 	m_linkBlackout = linkFlag(m_config, "blackout", true);
 	Link::FramePacer::SetEnabled(linkFlag(m_config, "framePacer", true));
 #ifdef BUILD_SDL
-	mSDLAudioSetLowPass(linkInt(m_config, "lowPassHz", 8000));
+	mSDLAudioSetLowPass(linkInt(m_config, "lowPassHz", 0));
 #endif
 	m_linkStatusBattery = linkFlag(m_config, "statusBattery", true);
 	m_linkStatusWifi = linkFlag(m_config, "statusWifi", true);
@@ -401,7 +401,7 @@ void Window::linkBuildMenu() {
 	submenu("menu.sound", "linkSound", "link");
 	choice("linkSound", "linkLowPass", {{"menu.lowpass.off", 0}, {"menu.lowpass.light", 11000},
 	                                    {"menu.lowpass.medium", 8000}, {"menu.lowpass.strong", 6000}},
-	       linkInt(m_config, "lowPassHz", 8000), [this](int hz) {
+	       linkInt(m_config, "lowPassHz", 0), [this](int hz) {
 		m_config->setQtOption("lowPassHz", hz, "link");
 #ifdef BUILD_SDL
 		mSDLAudioSetLowPass(hz);
