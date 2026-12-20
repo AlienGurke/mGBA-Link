@@ -184,6 +184,8 @@ void Window::linkApplySettings() {
 	for (const NoteSetting& n : kNotes) {
 		Link::SetNoteShown(n.note, linkFlag(m_config, n.cfg, true));
 	}
+	Link::Mgba::SetPlayTimeEnabled(linkFlag(m_config, "playtime", true));
+	Link::Mgba::SetPlayTimeSend(linkFlag(m_config, "playtimeSend", true));
 	m_linkPauseOnLoss = linkFlag(m_config, "pauseOnLoss", true);
 	m_linkPauseOnLid = linkFlag(m_config, "pauseOnLid", true);
 	m_linkStatusMode = std::clamp(linkInt(m_config, "statusMode", 0), 0, 7);
@@ -288,7 +290,7 @@ void Window::linkBuildMenu() {
 		return dir.isEmpty() ? Link::Session::ScreenshotDir() : dir.toStdString();
 	});
 	folder("menu.folder.debug", "linkFolderDebug", []() { return Link::Session::DebugDir(); });
-	folder("menu.folder.playtime", "linkFolderPlay", []() { return Link::Activity::Folder(); });
+	folder("menu.folder.playtime", "linkFolderPlay", []() { return Link::Mgba::PlayTimeFolder().toStdString(); });
 
 	// the settings, in groups (the same groups as in melonDS-Link and Azahar-Link)
 	m_actions.addSeparator("link");
@@ -408,6 +410,24 @@ void Window::linkBuildMenu() {
 			a->setVisibleName(Link::Tr("menu.backupdays").arg(Link::Session::backupDays.load()));
 		}
 	});
+
+	// play time on this PC, for Dashboard-Link (as in melonDS-Link and Azahar-Link)
+	submenu("menu.playtime", "linkPlay", "link");
+	action("menu.playtime.dashboard", "linkDashboard", [this]() {
+		const QString err = Link::Mgba::OpenDashboard();
+		if (!err.isEmpty()) {
+			QMessageBox::warning(this, Link::Tr("menu.playtime.dashboard"), err);
+		}
+	}, "linkPlay");
+	m_actions.addSeparator("linkPlay");
+	toggle("menu.playtime.on", "linkPlayOn", Link::Mgba::PlayTimeEnabled(), [this](bool on) {
+		Link::Mgba::SetPlayTimeEnabled(on);
+		m_config->setQtOption("playtime", on, "link");
+	}, "linkPlay");
+	toggle("menu.playtime.send", "linkPlaySend", Link::Mgba::PlayTimeSend(), [this](bool on) {
+		Link::Mgba::SetPlayTimeSend(on);
+		m_config->setQtOption("playtimeSend", on, "link");
+	}, "linkPlay");
 
 	// which messages mGBA-Link shows
 	submenu("menu.notes", "linkNotes", "link");
