@@ -17,8 +17,9 @@ varying vec2 texCoord;
 uniform sampler2D tex;
 uniform vec2 texSize;
 
-// the size of this pass's input against the game's (texSize is always the game's)
-const float IN_SCALE = 2.0;
+// the second pass: its input is the first pass, 480 x 320 (the GBA's size doubled; see
+// manifest.ini - fixed, so it stays small with the OpenGL renderer at a higher resolution)
+const vec2 IN_SIZE = vec2(480.0, 320.0);
 
 vec2 size;
 vec2 cell;
@@ -38,7 +39,7 @@ bool none2(vec3 b, vec3 a0, vec3 a1) { return b != a0 && b != a1; }
 bool none4(vec3 b, vec3 a0, vec3 a1, vec3 a2, vec3 a3) { return b != a0 && b != a1 && b != a2 && b != a3; }
 
 void main() {
-	size = texSize * IN_SCALE;
+	size = IN_SIZE;
 	vec2 p = texCoord * size;
 	cell = floor(p);
 

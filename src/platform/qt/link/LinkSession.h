@@ -70,6 +70,8 @@ public:
     // folders
     static std::string BaseDir();
     static std::string RomCacheDir();
+    // another folder for the ROMs (and their saves) than BaseDir()/ROMs; "" = that one
+    static void SetRomCacheDir(const std::string& dir);
     static std::string DebugDir();        // log and test results
     static std::string ScreenshotDir();
 

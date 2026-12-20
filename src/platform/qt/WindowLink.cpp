@@ -30,6 +30,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -200,6 +201,7 @@ void Window::linkApplySettings() {
 	m_linkStatusBigOnly = linkFlag(m_config, "statusBigOnly", false);
 	m_linkBlackout = linkFlag(m_config, "blackout", true);
 	Link::FramePacer::SetEnabled(linkFlag(m_config, "framePacer", true));
+	Link::Session::SetRomCacheDir(m_config->getQtOption("romDir", "link").toString().toStdString());
 	GBAAudioMixerSetHQ(linkFlag(m_config, "hqSound", true));
 	m_linkStatusBattery = linkFlag(m_config, "statusBattery", true);
 	m_linkStatusWifi = linkFlag(m_config, "statusWifi", true);
@@ -303,6 +305,8 @@ void Window::linkBuildMenu() {
 	});
 	folder("menu.folder.debug", "linkFolderDebug", []() { return Link::Session::DebugDir(); });
 	folder("menu.folder.playtime", "linkFolderPlay", []() { return Link::Mgba::PlayTimeFolder().toStdString(); });
+	m_actions.addSeparator("linkFolders");
+	action("menu.folder.choose", "linkFolderChoose", [this]() { linkChooseRomFolder(); }, "linkFolders");
 
 	// the settings, in groups (the same groups as in melonDS-Link and Azahar-Link)
 	m_actions.addSeparator("link");
@@ -667,6 +671,77 @@ QString Window::linkStatusText() const {
 	return parts.join("  ·  ");
 }
 
+// another folder for the ROMs of the 3DS (and the saves next to them). The files there move
+// along if wanted: each one copied, checked (same size and content) and only then removed -
+// a save that is already in the new folder with other content is never overwritten (both
+// stay, and it says so)
+void Window::linkChooseRomFolder() {
+	if (m_controller) {
+		QMessageBox::information(this, Link::Tr("menu.folder.choose"), Link::Tr("romdir.running"));
+		return;
+	}
+	const QString oldDir = QString::fromStdString(Link::Session::RomCacheDir());
+	QString dir = QFileDialog::getExistingDirectory(this, Link::Tr("menu.folder.choose"), oldDir);
+	if (dir.isEmpty()) {
+		return;
+	}
+	dir = QDir::cleanPath(dir);
+	if (QDir(dir) == QDir(oldDir)) {
+		return;
+	}
+	const QStringList files = QDir(oldDir).entryList(QDir::Files);
+	bool move = false;
+	if (!files.isEmpty()) {
+		const auto answer = QMessageBox::question(this, Link::Tr("menu.folder.choose"),
+		                                          Link::Tr("romdir.move").arg(files.size()).arg(QDir::toNativeSeparators(dir)),
+		                                          QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
+		if (answer == QMessageBox::Cancel) {
+			return;
+		}
+		move = answer == QMessageBox::Yes;
+	}
+	QDir().mkpath(dir);
+	QStringList kept;
+	if (move) {
+		auto sameContent = [](const QString& a, const QString& b) {
+			QFile fa(a), fb(b);
+			if (!fa.open(QIODevice::ReadOnly) || !fb.open(QIODevice::ReadOnly) || fa.size() != fb.size()) {
+				return false;
+			}
+			while (!fa.atEnd()) {
+				if (fa.read(1 << 20) != fb.read(1 << 20)) {
+					return false;
+				}
+			}
+			return true;
+		};
+		for (const QString& name : files) {
+			const QString from = oldDir + "/" + name, to = dir + "/" + name;
+			if (QFile::exists(to)) {
+				if (sameContent(from, to)) {
+					QFile::remove(from);
+				} else {
+					kept.append(name);   // both stay
+				}
+				continue;
+			}
+			if (QFile::copy(from, to) && sameContent(from, to)) {
+				QFile::remove(from);
+			} else {
+				QFile::remove(to);
+				kept.append(name);
+			}
+		}
+	}
+	Link::Session::SetRomCacheDir(dir.toStdString());
+	m_config->setQtOption("romDir", dir, "link");
+	Link::Session::Log("roms: folder now " + dir.toStdString() + (move ? " (moved, kept in the old one: " + std::to_string(kept.size()) + ")" : ""));
+	if (!kept.isEmpty()) {
+		QMessageBox::warning(this, Link::Tr("menu.folder.choose"),
+		                     Link::Tr("romdir.kept").arg(QDir::toNativeSeparators(oldDir)).arg(kept.join("\n")));
+	}
+}
+
 // fullscreen, maximised, or at least three quarters of the screen wide or high
 bool Window::linkWindowBig() const {
 	if (isFullScreen() || isMaximized()) {
@@ -723,13 +798,8 @@ void Window::linkSetFilter(int f) {
 		}
 		return;
 	}
-	// the filter works on the game's own pixels: with the OpenGL renderer at a higher
-	// resolution there is nothing left for it to do (and the picture gets huge)
-	const bool hires = m_config->getOption("hwaccelVideo").toInt() != 0 && m_config->getOption("videoScale").toInt() > 1;
-	if (hires && QMessageBox::question(this, Link::Tr("menu.filter"), Link::Tr("filter.hires")) == QMessageBox::Yes) {
-		m_config->setOption("videoScale", 1);
-		m_config->updateOption("videoScale");
-	}
+	// (with the OpenGL renderer at a higher resolution the filters work on the game's own
+	// pixels and keep the finer detail of rotated/zoomed parts - see the shaders)
 	m_shaderView->loadShader(path);
 	m_shaderView->refreshShaders();
 }

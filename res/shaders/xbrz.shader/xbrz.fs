@@ -15,6 +15,13 @@ varying vec2 texCoord;
 uniform sampler2D tex;
 uniform vec2 texSize;
 
+// With the OpenGL renderer at a higher resolution (2x-10x) the picture comes in already made
+// bigger: plain pixels as blocks of n x n, rotated/zoomed parts (Mode 7) in fine detail. The
+// filter works on the game's own pixels (the blocks) and keeps the fine detail where there is
+// some. native: the game's size, n: the factor.
+vec2 native;
+float n;
+
 const float BLEND_NONE = 0.0;
 const float BLEND_NORMAL = 1.0;
 const float BLEND_DOMINANT = 2.0;
@@ -57,8 +64,8 @@ vec2 turnBack(vec2 v, int r) {
 // a pixel around this one (x to the right, y down; the texture's y goes the other way)
 vec3 S(float x, float y, int r) {
 	vec2 o = turn(vec2(x, y), r);
-	vec2 c = clamp(cell + vec2(o.x, -o.y), vec2(0.0), texSize - 1.0);
-	return texture2D(tex, (c + 0.5) / texSize).rgb;
+	vec2 c = clamp(cell + vec2(o.x, -o.y), vec2(0.0), native - 1.0);
+	return texture2D(tex, (c + 0.5) / native).rgb;
 }
 
 // how the bottom right corner (turned by r) of the pixel is blended
@@ -117,8 +124,16 @@ vec2 outScale(vec2 p) { return vec2(4.0); }
 vec2 outScale(vec2 p) { return 1.0 / max(abs(vec2(dFdx(p.x), dFdy(p.y))), vec2(0.0001)); }
 #endif
 
+// the hi-res picture at texel t (whole numbers)
+vec3 hi(vec2 t) { return texture2D(tex, (t + 0.5) / texSize).rgb; }
+
 void main() {
-	vec2 p = texCoord * texSize;
+	// how much bigger the picture already is (GBA: 240 wide; anything else: as it is)
+	n = 1.0;
+	float k = floor(texSize.x / 240.0 + 0.5);
+	if (k >= 2.0 && abs(texSize.x - 240.0 * k) < 0.5) n = k;
+	native = texSize / n;
+	vec2 p = texCoord * native;
 	cell = floor(p);
 	vec2 f = fract(p);
 	vec2 pos = vec2(f.x - 0.5, 0.5 - f.y);   // in the pixel, y down
@@ -135,5 +150,15 @@ void main() {
 	res = blendCorner(res, 1, b1, b0, b2, pos, scale);
 	res = blendCorner(res, 2, b2, b1, b3, pos, scale);
 	res = blendCorner(res, 3, b3, b2, b0, pos, scale);
+	if (n > 1.0) {
+		// a block that is not one colour: the renderer drew finer detail here (rotated or
+		// zoomed) - that stays as it is
+		vec2 b = cell * n;
+		vec3 c0 = hi(b);
+		if (hi(b + vec2(n - 1.0, 0.0)) != c0 || hi(b + vec2(0.0, n - 1.0)) != c0 ||
+		    hi(b + vec2(n - 1.0)) != c0 || hi(b + vec2(floor(n * 0.5))) != c0) {
+			res = texture2D(tex, texCoord).rgb;
+		}
+	}
 	gl_FragColor = vec4(res, 1.0);
 }

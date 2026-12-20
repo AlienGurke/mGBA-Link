@@ -1583,7 +1583,13 @@ void Client::inputLoop(intptr_t sock, const void* helloAddr, std::atomic<bool>* 
             topWanted = (pkt.flags & LINK_INPUT_TOP) != 0;
             ffMute = (pkt.flags & LINK_INPUT_FFMUTE) != 0;
             menuPause = (pkt.flags & LINK_INPUT_MENU) != 0;
-            topSize = (int)((pkt.flags & LINK_INPUT_TOPSIZE_MASK) >> LINK_INPUT_TOPSIZE_SHIFT);
+            {
+                // (the picture size switched on the 3DS: the picture again at once, also when
+                // nothing moves in the game)
+                const int newSize = (int)((pkt.flags & LINK_INPUT_TOPSIZE_MASK) >> LINK_INPUT_TOPSIZE_SHIFT);
+                if (newSize != topSize.load()) { videoResync = true; h264KeyWanted = true; }
+                topSize = newSize;
+            }
             if (nowIdle != idle.load())
             {
                 idle = nowIdle;
@@ -1797,40 +1803,80 @@ inline uint16_t mix565(uint16_t a, uint16_t b)
     return (uint16_t)(((a & 0xF7DE) >> 1) + ((b & 0xF7DE) >> 1) + (a & b & 0x0821));
 }
 
-// The GBA screen on the top screen: 1.5 times (360x240, the full height), in the middle. Every
-// two pixels become three - the first, the one between them, the second - across and down:
-// even and sharp, no pixel twice as wide as its neighbour
-void makeGbaCanvas(const std::vector<uint16_t>& top, uint16_t* dst0)
+// a mix of two RGB565 colours, w/8 of b
+inline uint16_t lerp565(uint16_t a, uint16_t b, int w)
+{
+    const int ra = a >> 11, ga = (a >> 5) & 63, ba = a & 31;
+    const int rb = b >> 11, gb = (b >> 5) & 63, bb = b & 31;
+    const int r = (ra * (8 - w) + rb * w + 4) >> 3;
+    const int g = (ga * (8 - w) + gb * w + 4) >> 3;
+    const int bl = (ba * (8 - w) + bb * w + 4) >> 3;
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+// The GBA screen on the top screen, as set on the 3DS (3DS Link menu, picture size, sent in
+// the top-size bits): 0 1:1 (240x160 in the middle), 1 1.5 times (360x240, the full height),
+// 2 the whole screen (400x240, stretched across).
+// 1.5 times: every two pixels become three - the first, the one between them, the second -
+// across and down: even and sharp, no pixel twice as wide as its neighbour. The whole screen:
+// down the same, across every three pixels become five (each new one a mix of its two
+// neighbours by where it sits, in eighths).
+void makeGbaCanvas(const std::vector<uint16_t>& top, int size, uint16_t* dst0)
 {
     std::fill(dst0, dst0 + (size_t)kTallW * 240, (uint16_t)0);
-    constexpr int kOffX = (kTallW - 360) / 2;
-    static uint16_t row[360];
-    auto widen = [](const uint16_t* src, uint16_t* out)
+    if (size == 0)
     {
-        for (int x = 0; x < 120; x++)
+        for (int y = 0; y < 160; y++)
+            memcpy(dst0 + (y + 40) * kTallW + (kTallW - 240) / 2, top.data() + y * 240, 240 * 2);
+        return;
+    }
+    const int outW = size == 2 ? 400 : 360;
+    const int offX = (kTallW - outW) / 2;
+    static uint16_t rowA[400], rowB[400], row[400];
+    // across: 240 -> outW (positions of each new pixel in the old ones, eighths)
+    static int srcI[400], srcW[400], madeFor = 0;
+    if (madeFor != outW)
+    {
+        for (int x = 0; x < outW; x++)
         {
-            const uint16_t a = src[2 * x], b = src[2 * x + 1];
-            out[3 * x] = a;
-            out[3 * x + 1] = mix565(a, b);
-            out[3 * x + 2] = b;
+            const int pos8 = ((2 * x + 1) * 240 * 8) / (2 * outW) - 4;   // centre, in eighths
+            const int p = pos8 < 0 ? 0 : pos8;
+            srcI[x] = std::min(p >> 3, 238);
+            srcW[x] = p >= 239 * 8 ? 8 : (p & 7);
         }
+        madeFor = outW;
+    }
+    auto widen = [outW](const uint16_t* src, uint16_t* out)
+    {
+        if (outW == 360)
+        {
+            for (int x = 0; x < 120; x++)
+            {
+                const uint16_t a = src[2 * x], b = src[2 * x + 1];
+                out[3 * x] = a;
+                out[3 * x + 1] = mix565(a, b);
+                out[3 * x + 2] = b;
+            }
+            return;
+        }
+        for (int x = 0; x < outW; x++) out[x] = lerp565(src[srcI[x]], src[srcI[x] + 1], srcW[x]);
     };
-    static uint16_t rowA[360], rowB[360];
+    const size_t bytes = (size_t)outW * 2;
     for (int y = 0; y < 80; y++)
     {
         widen(top.data() + (2 * y) * 240, rowA);
         widen(top.data() + (2 * y + 1) * 240, rowB);
-        for (int x = 0; x < 360; x++) row[x] = mix565(rowA[x], rowB[x]);
-        memcpy(dst0 + (3 * y) * kTallW + kOffX, rowA, sizeof(rowA));
-        memcpy(dst0 + (3 * y + 1) * kTallW + kOffX, row, sizeof(row));
-        memcpy(dst0 + (3 * y + 2) * kTallW + kOffX, rowB, sizeof(rowB));
+        for (int x = 0; x < outW; x++) row[x] = mix565(rowA[x], rowB[x]);
+        memcpy(dst0 + (3 * y) * kTallW + offX, rowA, bytes);
+        memcpy(dst0 + (3 * y + 1) * kTallW + offX, row, bytes);
+        memcpy(dst0 + (3 * y + 2) * kTallW + offX, rowB, bytes);
     }
 }
 
 // the top DS screen as the 3DS shows it: 400x240 at `dst` (rows kTallW apart; black around it)
 void makeTopCanvas(const std::vector<uint16_t>& top, int size, uint16_t* dst0)
 {
-    if (top.size() == kGbaPixels) return makeGbaCanvas(top, dst0);
+    if (top.size() == kGbaPixels) return makeGbaCanvas(top, size, dst0);
     std::fill(dst0, dst0 + (size_t)kTallW * 240, (uint16_t)0);
     uint16_t* const outData = dst0;
     if (size == 2)

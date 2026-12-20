@@ -213,6 +213,7 @@ private:
 	void linkSdTest();
 	QString linkStatusText() const;
 	bool linkWindowBig() const;
+	void linkChooseRomFolder();
 	int linkFilterNow() const;
 	void linkSetFilter(int filter);
 	void linkConsoleTick(int state);

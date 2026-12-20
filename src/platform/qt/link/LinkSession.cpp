@@ -8,6 +8,8 @@
 #include <deque>
 #include <thread>
 #include "LinkSession.h"
+
+#include <mutex>
 #include "LinkLang.h"
 
 #include <algorithm>
@@ -195,9 +197,19 @@ void Session::SetSyncedHash(const std::string& game, const std::string& hash)
     writeWholeFile(path, (const uint8_t*)b.data(), b.size());
 }
 
+static std::mutex g_romDirLock;
+static std::string g_romDir;
+
 std::string Session::RomCacheDir()
 {
-    return BaseDir() + "/ROMs";
+    std::lock_guard<std::mutex> l(g_romDirLock);
+    return g_romDir.empty() ? BaseDir() + "/ROMs" : g_romDir;
+}
+
+void Session::SetRomCacheDir(const std::string& dir)
+{
+    std::lock_guard<std::mutex> l(g_romDirLock);
+    g_romDir = dir;
 }
 
 std::string Session::BackupDir(const std::string& gameName)

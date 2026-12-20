@@ -35,6 +35,8 @@ State st;   // (emulation thread only)
 struct Stats
 {
     uint32_t frames = 0, paced = 0, catchUps = 0, gaps = 0;
+    uint32_t late2 = 0;          // frame starts more than 2 ms after they were due
+    double lateMax = 0;          // ms
     double fillSum = 0, minFillShare = 2, adjustSum = 0;
     uint32_t buffer = 0;
 };
@@ -75,6 +77,22 @@ void waitUntil(Clock::time_point due)
 #endif
     while (Clock::now() < due) std::this_thread::yield();
 }
+}
+
+// the emulation thread as a game thread for Windows' scheduler (MMCSS "Games"): woken on time
+// even when the PC is busy - else a frame could start several ms late now and then
+void raisePriority()
+{
+#ifdef _WIN32
+    thread_local bool done = false;
+    if (done) return;
+    done = true;
+    typedef HANDLE(WINAPI * AvSet)(LPCWSTR, LPDWORD);
+    HMODULE avrt = LoadLibraryW(L"avrt.dll");
+    AvSet set = avrt ? (AvSet)(void*)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW") : nullptr;
+    DWORD index = 0;
+    if (!set || !set(L"Games", &index)) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
 }
 
 void SetEnabled(bool on) { enabled = on; }
@@ -146,7 +164,12 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
             if (st.next < now - 2 * frameDur) st.next = now;   // fell behind (slow PC): no catching up in a burst
             add.paced = 1;
             add.adjustSum = adjust;
+            raisePriority();
             if (st.next > now) waitUntil(st.next);
+            // how late the frame starts against when it was due
+            const double late = std::chrono::duration<double, std::milli>(Clock::now() - st.next).count();
+            if (late > 2.0) add.late2 = 1;
+            add.lateMax = late;
         }
     }
     std::lock_guard<std::mutex> l(statsLock);
@@ -156,6 +179,8 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
     stats.fillSum += add.fillSum;
     stats.adjustSum += add.adjustSum;
     stats.minFillShare = std::min(stats.minFillShare, add.minFillShare);
+    stats.late2 += add.late2;
+    stats.lateMax = std::max(stats.lateMax, add.lateMax);
     stats.buffer = add.buffer;
 }
 
@@ -171,7 +196,7 @@ std::string TakeStats()
     const uint32_t hf = hqFrames.exchange(0), ha = hqActiveFrames.exchange(0);
     snprintf(hq, sizeof(hq), "; HQ sound %s%s", hqEnabled ? "on" : "off",
              hqEnabled ? (ha == 0 ? " (not in use: the game's own sound)" : ha < hf ? " (in use part of the time)" : " (in use)") : "");
-    char line[360];
+    char line[460];
     if (!s.frames)
     {
         if (!s.gaps) return {};
@@ -180,9 +205,10 @@ std::string TakeStats()
     }
     snprintf(line, sizeof(line),
              "sound: ran dry %u times; frame timer %s: buffer %u samples, %.0f %% full on average "
-             "(lowest %.0f %%), speed %+.2f %% on average, %u frames at once (too little sound ahead)%s",
+             "(lowest %.0f %%), speed %+.2f %% on average, %u frames at once (too little sound ahead); "
+             "frames started over 2 ms late %u (latest %.1f ms)%s",
              s.gaps, enabled ? "on" : "off", s.buffer, 100.0 * s.fillSum / s.frames,
-             100.0 * std::min(1.0, s.minFillShare), s.paced ? 100.0 * -s.adjustSum / s.paced : 0.0, s.catchUps, hq);
+             100.0 * std::min(1.0, s.minFillShare), s.paced ? 100.0 * -s.adjustSum / s.paced : 0.0, s.catchUps, s.late2, s.lateMax, hq);
     return line;
 }
 

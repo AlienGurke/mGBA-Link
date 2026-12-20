@@ -13,7 +13,14 @@
 #include <mutex>
 #include <thread>
 
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QImage>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPainter>
+#include <QSet>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
@@ -26,6 +33,7 @@
 
 #include "LinkActivitySync.h"
 #include "LinkClient.h"
+#include "LinkSession.h"
 
 namespace Link::Activity
 {
@@ -522,6 +530,55 @@ void Set3dsLogs(uint64_t titleId, int v)
     logsTid = titleId;
 }
 
+// The game's box art as its icon for Dashboard-Link (icons/<title id>.rgba: 48x48 RGBA, 9216
+// bytes - the dashboard reads it like the icons of the other emulators). The same picture as in
+// Advance Menu: libretro-thumbnails, by the No-Intro name (the ROM's file name). Once per game
+// (not again if it is there; a failed download is tried again next start). Main thread.
+void FetchIcon(u64 tid, const std::string& romBase)
+{
+    static QSet<u64> tried;
+    if (tid == 0 || romBase.empty() || tried.contains(tid)) return;
+    const QString key = QString("%1").arg(tid, 16, 16, QLatin1Char('0')).toUpper();
+    const QString dir = OwnDir() + "/icons";
+    const QString path = dir + "/" + key + ".rgba";
+    if (QFile::exists(path)) return;
+    tried.insert(tid);
+    // libretro: &*/:`<>?\|" become _ in file names
+    QString name = QString::fromStdString(romBase);
+    for (QChar& c : name)
+        if (QString("&*/:`<>?\\|\"").contains(c)) c = '_';
+    const QUrl url("https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/" +
+                   QString::fromUtf8(QUrl::toPercentEncoding(name + ".png")));
+    static QNetworkAccessManager* net = nullptr;
+    if (!net) net = new QNetworkAccessManager(QCoreApplication::instance());
+    QNetworkReply* reply = net->get(QNetworkRequest(url));
+    QObject::connect(reply, &QNetworkReply::finished, reply, [reply, dir, path, key]() {
+        reply->deleteLater();
+        QImage img;
+        if (reply->error() != QNetworkReply::NoError || !img.loadFromData(reply->readAll()) || img.isNull())
+        {
+            Link::Session::Log("play time: no box art for " + key.toStdString() + " (" + reply->errorString().toStdString() + ")");
+            tried.remove(key.toULongLong(nullptr, 16));
+            return;
+        }
+        // fitted into 48x48, in the middle, the rest transparent
+        QImage icon(48, 48, QImage::Format_RGBA8888);
+        icon.fill(Qt::transparent);
+        const QImage fit = img.scaled(48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
+        {
+            QPainter p(&icon);
+            p.drawImage((48 - fit.width()) / 2, (48 - fit.height()) / 2, fit);
+        }
+        QDir().mkpath(dir);
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly))
+        {
+            for (int y = 0; y < 48; y++) f.write(reinterpret_cast<const char*>(icon.constScanLine(y)), 48 * 4);
+            Link::Session::Log("play time: box art saved as the icon of " + key.toStdString());
+        }
+    });
+}
+
 void GameStarted(const uint8_t* header, size_t len, const char* baseName)
 {
     const std::string base = baseName ? baseName : "";
@@ -545,6 +602,8 @@ void GameStarted(const uint8_t* header, size_t len, const char* baseName)
     }
     if (tid) EnsureThread();
     Wake();
+    if (tid && enabled && !base.empty())
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [tid, base]() { FetchIcon(tid, base); }, Qt::QueuedConnection);
 }
 
 void FrameDone()

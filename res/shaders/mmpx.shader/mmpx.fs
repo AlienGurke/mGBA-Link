@@ -17,10 +17,10 @@ varying vec2 texCoord;
 uniform sampler2D tex;
 uniform vec2 texSize;
 
-// the size of this pass's input against the game's (texSize is always the game's)
-const float IN_SCALE = 1.0;
-
+// The first pass works on the game's own pixels: with the OpenGL renderer at a higher
+// resolution (2x-10x) the picture comes in as blocks of n x n - one pixel of each is read.
 vec2 size;
+float n;
 vec2 cell;
 
 // x to the right, y down
@@ -38,7 +38,10 @@ bool none2(vec3 b, vec3 a0, vec3 a1) { return b != a0 && b != a1; }
 bool none4(vec3 b, vec3 a0, vec3 a1, vec3 a2, vec3 a3) { return b != a0 && b != a1 && b != a2 && b != a3; }
 
 void main() {
-	size = texSize * IN_SCALE;
+	n = 1.0;
+	float k = floor(texSize.x / 240.0 + 0.5);
+	if (k >= 2.0 && abs(texSize.x - 240.0 * k) < 0.5) n = k;
+	size = texSize / n;
 	vec2 p = texCoord * size;
 	cell = floor(p);
 
