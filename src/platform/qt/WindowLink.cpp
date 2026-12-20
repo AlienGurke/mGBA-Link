@@ -362,7 +362,7 @@ void Window::linkBuildMenu() {
 	// the picture on the PC: a pixel-art filter, 3DS battery and WiFi
 	submenu("menu.pc", "linkPc", "link");
 	submenu("menu.filter", "linkFilter", "linkPc");
-	choice("linkFilter", "linkFilterMode", {{"menu.filter.off", 0}, {"menu.filter.sharp", 3}, {"menu.filter.mmpx", 1}, {"menu.filter.xbrz", 2}},
+	choice("linkFilter", "linkFilterMode", {{"menu.filter.off", 0}, {"menu.filter.mmpx", 1}, {"menu.filter.xbrz", 2}},
 	       linkFilterNow(), [this](int f) { linkSetFilter(f); });
 	submenu("menu.status", "linkStatus", "linkPc");
 	{
@@ -775,14 +775,14 @@ int Window::linkFilterNow() const {
 		return 0;
 	}
 	const QString name = QFileInfo(path).fileName();
-	return name == "mmpx.shader" ? 1 : name == "xbrz.shader" ? 2 : name == "sharp.shader" ? 3 : -1;
+	return name == "mmpx.shader" ? 1 : name == "xbrz.shader" ? 2 : -1;
 }
 
 void Window::linkSetFilter(int f) {
 	if (!m_shaderView || !m_display || !m_display->supportsShaders()) {
 		QMessageBox::information(this, Link::Tr("menu.filter"), Link::Tr("filter.nogl"));
 		const int now = linkFilterNow();
-		for (int i = 0; i < 4; ++i) {
+		for (int i = 0; i < 3; ++i) {
 			if (Action* a = m_actions.getAction(QString("linkFilterMode.%1").arg(i))) {
 				a->setActive(i == now);
 			}
@@ -794,7 +794,7 @@ void Window::linkSetFilter(int f) {
 		return;
 	}
 	// next to mGBA.exe (the data folder may be given relative to the current folder)
-	const QString name = QString("shaders/%1").arg(f == 1 ? "mmpx.shader" : f == 3 ? "sharp.shader" : "xbrz.shader");
+	const QString name = QString("shaders/%1").arg(f == 1 ? "mmpx.shader" : "xbrz.shader");
 	QString path = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(name);
 	if (!QFileInfo(path).isDir()) {
 		path = QDir(GBAApp::dataDir()).absoluteFilePath(name);
@@ -802,7 +802,7 @@ void Window::linkSetFilter(int f) {
 	if (!QFileInfo(path).isDir()) {
 		QMessageBox::warning(this, Link::Tr("menu.filter"), Link::Tr("filter.missing").arg(QDir::toNativeSeparators(path)));
 		const int now = linkFilterNow();
-		for (int i = 0; i < 4; ++i) {
+		for (int i = 0; i < 3; ++i) {
 			if (Action* a = m_actions.getAction(QString("linkFilterMode.%1").arg(i))) {
 				a->setActive(i == now);
 			}

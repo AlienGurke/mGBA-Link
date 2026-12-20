@@ -104,8 +104,11 @@ void waitUntil(Clock::time_point due)
 
 // the emulation thread a little before others (THREAD_PRIORITY_HIGHEST), so it is woken on
 // time when the PC is busy. Not MMCSS ("Games"): it takes the priority away again for a part of
-// every 10 ms from a thread that uses much time, and then frames started up to 33 ms late
-// (log 20.12., 22:00)
+// every 10 ms from a thread that uses much time (frames up to 33 ms late, log 20.12. 22:00).
+// And no "power throttling" (EcoQoS) for the thread and the program: Windows otherwise puts a
+// thread that waits most of the time on the slow cores / at a low clock - the log showed a
+// frame taking 2.8 ms for a while and then 8-11 ms (up to 34) for minutes, frames started late
+// and the sound ran low (log 20.12. 22:38).
 void raisePriority()
 {
 #ifdef _WIN32
@@ -113,6 +116,28 @@ void raisePriority()
     if (done) return;
     done = true;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    struct PowerThrottlingState
+    {
+        ULONG Version, ControlMask, StateMask;
+    };
+    // (looked up: these exist from Windows 8 / 10 on)
+    HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+    typedef BOOL(WINAPI * SetThreadInfo)(HANDLE, int, LPVOID, DWORD);
+    typedef BOOL(WINAPI * SetProcessInfo)(HANDLE, int, LPVOID, DWORD);
+    auto setThread = k32 ? (SetThreadInfo)(void*)GetProcAddress(k32, "SetThreadInformation") : nullptr;
+    auto setProcess = k32 ? (SetProcessInfo)(void*)GetProcAddress(k32, "SetProcessInformation") : nullptr;
+    // ThreadPowerThrottling = 3, ProcessPowerThrottling = 4; EXECUTION_SPEED = 1,
+    // IGNORE_TIMER_RESOLUTION = 4 (process); state 0 = off
+    if (setThread)
+    {
+        PowerThrottlingState t{1, 1, 0};
+        setThread(GetCurrentThread(), 3, &t, sizeof(t));
+    }
+    if (setProcess)
+    {
+        PowerThrottlingState p{1, 1 | 4, 0};
+        setProcess(GetCurrentProcess(), 4, &p, sizeof(p));
+    }
 #endif
 }
 
