@@ -406,6 +406,7 @@ void Window::linkBuildMenu() {
 	toggle("menu.pacer", "linkPacer", Link::FramePacer::Enabled(), [this](bool on) {
 		Link::FramePacer::SetEnabled(on);
 		m_config->setQtOption("framePacer", on, "link");
+		changeRenderer();
 	}, "linkPc");
 	toggle("menu.blackout", "linkBlackout", m_linkBlackout, [this](bool on) {
 		m_linkBlackout = on;

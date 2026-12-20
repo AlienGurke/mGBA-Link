@@ -30,6 +30,7 @@ using QOpenGLFunctions_Baseline = QOpenGLFunctions_3_2_Core;
 #include <mgba/core/core.h>
 #include <mgba-util/math.h>
 #include "link/LinkMgba.h"
+#include "link/LinkFramePacer.h"
 #ifdef BUILD_GL
 #include "platform/opengl/gl.h"
 #endif
@@ -779,6 +780,32 @@ void PainterGL::draw() {
 	}
 
 	mCoreSync* sync = &m_context->thread()->impl->sync;
+	if (Link::FramePacer::Enabled()) {
+		// mGBA-Link's frame pacer gives the emulation its even rhythm. The picture is then only
+		// drawn here: take the newest frame and let go of the sync at once. mGBA's own way
+		// waited here up to a frame long (and then for the screen's vsync) while holding the
+		// sync, so the emulation thread stood still in mCoreSyncPostFrame - a frame then took
+		// 8-17 ms instead of 3, in full screen exactly the screen's rhythm (59.6 frames/s) and the
+		// sound ran dry every few seconds (log 20.12. 22:57). Waiting for vsync in swap only
+		// holds up this thread; older frames that came in meanwhile are skipped (no lag).
+		bool fresh = mCoreSyncWaitFrameStart(sync);
+		if (fresh) {
+			dequeueNewest();
+		}
+		mCoreSyncWaitFrameEnd(sync);
+		if (!fresh) {
+			return;
+		}
+		if (m_swapInterval != 1) {
+			swapInterval(1);
+		}
+		linkCapture();
+		m_delayTimer.restart();
+		performDraw();
+		m_backend->swap(m_backend);
+		linkCollect();
+		return;
+	}
 	if (!mCoreSyncWaitFrameStart(sync)) {
 		mCoreSyncWaitFrameEnd(sync);
 		if (!sync->audioWait && !sync->videoFrameWait) {
@@ -906,6 +933,17 @@ void PainterGL::enqueue(const uint32_t* backing) {
 void PainterGL::dequeue() {
 	QMutexLocker locker(&m_mutex);
 	if (!m_queue.isEmpty()) {
+		uint32_t* buffer = m_queue.dequeue();
+		if (m_buffer) {
+			m_free.append(m_buffer);
+		}
+		m_buffer = buffer;
+	}
+}
+
+void PainterGL::dequeueNewest() {
+	QMutexLocker locker(&m_mutex);
+	while (!m_queue.isEmpty()) {
 		uint32_t* buffer = m_queue.dequeue();
 		if (m_buffer) {
 			m_free.append(m_buffer);

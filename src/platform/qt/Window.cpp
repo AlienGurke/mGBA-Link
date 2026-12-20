@@ -71,6 +71,11 @@
 #include "link/LinkSession.h"
 #include "TileView.h"
 #include "VideoProxy.h"
+#if defined(Q_OS_WIN) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0) && __has_include(<QtPlatformHeaders/QWindowsWindowFunctions>)
+#include <QtPlatformHeaders/QWindowsWindowFunctions>
+#define M_LINK_WIN_FULLSCREEN_BORDER 1
+#endif
+#include "link/LinkFramePacer.h"
 #include "VideoView.h"
 
 #ifdef USE_DISCORD_RPC
@@ -695,6 +700,13 @@ void Window::keyPressEvent(QKeyEvent* event) {
 	}
 	GBAKey key = m_inputController.mapKeyboard(event->key());
 	if (key == GBA_KEY_NONE) {
+		if (event->key() == Qt::Key_F && event->modifiers() == Qt::NoModifier) {
+			// mGBA-Link: F for full screen too (besides Alt+Enter and a double click; Esc leaves
+			// it), as long as F is not one of the game's buttons
+			toggleFullScreen();
+			event->accept();
+			return;
+		}
 		QWidget::keyPressEvent(event);
 		return;
 	}
@@ -879,6 +891,18 @@ void Window::enterFullScreen() {
 	if (isFullScreen()) {
 		return;
 	}
+#if defined(Q_OS_WIN) && defined(M_LINK_WIN_FULLSCREEN_BORDER)
+	// mGBA-Link: keep Windows' desktop composition (DWM) in full screen. Without it Windows
+	// hands a window that covers the whole screen straight to the screen ("fullscreen
+	// optimization"): the picture then looked brighter / with more contrast than in the window
+	// (colors not handled like the desktop's) and drawing waited hard for the screen's rhythm.
+	if (!windowHandle()) {
+		winId();
+	}
+	if (windowHandle()) {
+		QWindowsWindowFunctions::setHasBorderInFullScreen(windowHandle(), true);
+	}
+#endif
 	showFullScreen();
 #ifndef Q_OS_MAC
 	if (m_controller && !m_controller->isPaused()) {
@@ -1141,7 +1165,11 @@ void Window::changeRenderer() {
 	}
 
 	CoreController::Interrupter interrupter(m_controller);
-	if (m_config->getOption("hwaccelVideo").toInt() && m_display->supportsShaders() && m_controller->supportsFeature(CoreController::Feature::OPENGL)) {
+	// mGBA-Link: with the frame pacer on, the picture is made by the normal (software) renderer.
+	// The OpenGL renderer runs through VideoProxy, which makes the emulation thread wait for the
+	// drawing thread - and that one waits for the screen (vsync), so the sound ran dry.
+	// The pixel filters work the same either way.
+	if (m_config->getOption("hwaccelVideo").toInt() && !Link::FramePacer::Enabled() && m_display->supportsShaders() && m_controller->supportsFeature(CoreController::Feature::OPENGL)) {
 		std::shared_ptr<VideoProxy> proxy = m_display->videoProxy();
 		if (!proxy) {
 			proxy = std::make_shared<VideoProxy>();

@@ -190,6 +190,7 @@ private:
 	void makeCurrent();
 	void performDraw();
 	void dequeue();
+	void dequeueNewest();
 	void dequeueAll(bool keep = false);
 
 	// mGBA-Link: the OpenGL renderer's frame for the 3DS (240x160, read back asynchronously)
