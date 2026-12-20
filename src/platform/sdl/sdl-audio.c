@@ -18,6 +18,14 @@ mLOG_DEFINE_CATEGORY(SDL_AUDIO, "SDL Audio", "platform.sdl.audio");
 
 static void _mSDLAudioCallback(void* context, Uint8* data, int len);
 
+// mGBA-Link: the sound ran dry (the callback found less than it needed after a full one)
+static unsigned _gaps;
+static bool _lastFull;
+
+unsigned mSDLAudioTakeGaps(void) {
+	return __atomic_exchange_n(&_gaps, 0, __ATOMIC_RELAXED);
+}
+
 bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext) {
 #if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
 	if (!getenv("SDL_AUDIODRIVER")) {
@@ -127,6 +135,10 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	if (audioContext->sync) {
 		mCoreSyncConsumeAudio(audioContext->sync);
 	}
+	if (available < len && _lastFull) {
+		__atomic_fetch_add(&_gaps, 1, __ATOMIC_RELAXED);
+	}
+	_lastFull = available >= len;
 	if (available < len) {
 		memset(((short*) data) + audioContext->obtainedSpec.channels * available, 0, (len - available) * audioContext->obtainedSpec.channels * sizeof(short));
 	}

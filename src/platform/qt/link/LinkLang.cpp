@@ -87,6 +87,7 @@ const Entry kTexts[] = {
     {"menu.pauseonlid", "Pause the game when the 3DS is closed", "Spiel pausieren, wenn der 3DS zugeklappt wird"},
     {"menu.blackout", "Black while the 3DS is closed or gone (game paused)", "Schwarz, solange der 3DS zugeklappt oder getrennt ist (Spiel pausiert)"},
     {"menu.filter", "Pixel filter", "Pixel-Filter"},
+    {"menu.pacer", "Even frame timing, sound without dropouts", "Gleichmäßiger Bildtakt, Ton ohne Aussetzer"},
     {"menu.filter.off", "Off", "Aus"},
     {"menu.filter.mmpx", "MMPX (keeps the pixel look)", "MMPX (behält den Pixel-Look)"},
     {"menu.filter.xbrz", "xBRZ (smooth edges)", "xBRZ (glatte Kanten)"},

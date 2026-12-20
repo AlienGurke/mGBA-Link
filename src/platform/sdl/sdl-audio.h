@@ -46,6 +46,9 @@ void mSDLDeinitAudio(struct mSDLAudio* context);
 void mSDLPauseAudio(struct mSDLAudio* context);
 void mSDLResumeAudio(struct mSDLAudio* context);
 
+// mGBA-Link: how often the sound ran dry while playing (a crackle each), since the last call
+unsigned mSDLAudioTakeGaps(void);
+
 CXX_GUARD_END
 
 #endif

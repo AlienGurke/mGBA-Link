@@ -14,6 +14,7 @@
 #include "ShortcutController.h"
 #include "link/LinkActivity.h"
 #include "link/LinkClient.h"
+#include "link/LinkFramePacer.h"
 #include "link/LinkLang.h"
 #include "link/LinkMgba.h"
 #include "link/LinkProto.h"
@@ -196,6 +197,7 @@ void Window::linkApplySettings() {
 	m_linkStatusMode = std::clamp(linkInt(m_config, "statusMode", 0), 0, 8);
 	m_linkStatusBigOnly = linkFlag(m_config, "statusBigOnly", false);
 	m_linkBlackout = linkFlag(m_config, "blackout", true);
+	Link::FramePacer::SetEnabled(linkFlag(m_config, "framePacer", true));
 	m_linkStatusBattery = linkFlag(m_config, "statusBattery", true);
 	m_linkStatusWifi = linkFlag(m_config, "statusWifi", true);
 	// how the data connection sends (the WiFi test finds the best for this 3DS; until then the
@@ -389,6 +391,10 @@ void Window::linkBuildMenu() {
 			m_config->setQtOption("statusBigOnly", on, "link");
 		}, "linkStatus");
 	}
+	toggle("menu.pacer", "linkPacer", Link::FramePacer::Enabled(), [this](bool on) {
+		Link::FramePacer::SetEnabled(on);
+		m_config->setQtOption("framePacer", on, "link");
+	}, "linkPc");
 	toggle("menu.blackout", "linkBlackout", m_linkBlackout, [this](bool on) {
 		m_linkBlackout = on;
 		m_config->setQtOption("blackout", on, "link");

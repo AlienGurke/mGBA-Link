@@ -10,6 +10,7 @@
 #include "LogController.h"
 #include "MultiplayerController.h"
 #include "Override.h"
+#include "link/LinkFramePacer.h"
 #include "link/LinkMgba.h"
 
 #include <QAbstractButton>
@@ -17,6 +18,7 @@
 #include <QMessageBox>
 #include <QMutexLocker>
 
+#include <mgba/core/blip_buf.h>
 #include <mgba/core/serialize.h>
 #include <mgba/core/version.h>
 #include <mgba/feature/video-logger.h>
@@ -32,6 +34,10 @@
 #include "feature/sqlite3/no-intro.h"
 #include <mgba-util/math.h>
 #include <mgba-util/vfs.h>
+
+#ifdef BUILD_SDL
+#include "platform/sdl/sdl-audio.h"
+#endif
 
 #define AUTOSAVE_GRANULARITY 600
 
@@ -1302,6 +1308,21 @@ void CoreController::finishFrame() {
 	updateKeys();
 
 	QMetaObject::invokeMethod(this, "frameAvailable");
+
+	// mGBA-Link: the next frame evenly 1/fps later, the sound buffer kept half full
+	// (link/LinkFramePacer.h) - after the picture went to the screen and the 3DS
+	{
+		mCore* core = m_threadContext.core;
+		const blip_t* left = core->getAudioChannel(core, 0);
+		unsigned gaps = 0;
+#ifdef BUILD_SDL
+		gaps = mSDLAudioTakeGaps();
+#endif
+		const mCoreSync& sync = m_threadContext.impl->sync;
+		const bool active = sync.audioWait && !m_fastForward && !m_fastForwardForced && left;
+		Link::FramePacer::FrameDone(active, left ? (double) blip_samples_avail(left) : 0.0,
+		                            (double) core->getAudioBufferSize(core), sync.fpsTarget, gaps);
+	}
 }
 
 void CoreController::updatePlayerSave() {

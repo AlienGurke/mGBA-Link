@@ -453,6 +453,7 @@ set(LINK_SOURCES
 	link/LinkActivity.cpp
 	link/LinkActivitySync.cpp
 	link/LinkClient.cpp
+	link/LinkFramePacer.cpp
 	link/LinkH264.cpp
 	link/LinkLang.cpp
 	link/LinkMgba.cpp

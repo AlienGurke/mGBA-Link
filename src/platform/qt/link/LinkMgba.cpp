@@ -2,6 +2,7 @@
 // Copyright mGBA-Link contributors, GPL-3.0-or-later (see README).
 
 #include "LinkMgba.h"
+#include "LinkFramePacer.h"
 
 #include <atomic>
 #include <chrono>
@@ -263,6 +264,9 @@ void emuFrameDone(int64_t now)
                  e.picCalls ? (double)e.picUs / e.picCalls : 0.0, (double)e.picMaxUs);
         Session::Log(line);
     }
+    // the sound and the frame timer over the same time (LinkFramePacer)
+    const std::string pace = FramePacer::TakeStats();
+    if (!pace.empty()) Session::Log(pace);
     e = EmuStats{};
     e.since = now;
     e.lastFrameUs = now;

@@ -408,7 +408,11 @@ void mCoreLoadForeignConfig(struct mCore* core, const struct mCoreConfig* config
 	mDirectorySetMapOptions(&core->dirs, &core->opts);
 #endif
 	if (core->opts.audioBuffers) {
-		core->setAudioBufferSize(core, core->opts.audioBuffers);
+		// mGBA-Link: "audioBuffers" is what the sound device takes at once; the emulation may
+		// be up to 6 of them ahead, so the sound never runs dry between two of its requests
+		// (with only one, a 512 buffer crackled). How far ahead it really runs is kept at about
+		// half of that by an even frame timer (platform/qt/link/LinkFramePacer.cpp)
+		core->setAudioBufferSize(core, core->opts.audioBuffers * 6);
 	}
 
 	mCoreConfigCopyValue(&core->config, config, "cheatAutosave");
