@@ -11,6 +11,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <timeapi.h>
 #endif
 
 namespace Link
@@ -30,6 +31,7 @@ struct State
     double integral = 0;    // the lasting part of the speed correction (the sound card's clock)
     double targetShare = 0.45;   // how full the buffer is kept (more after a dropout)
     Clock::time_point quietSince{};
+    Clock::time_point lastReturn{};   // when the last frame's wait ended (its work began)
     Clock::time_point next;
     double avgFill = 0;
 };
@@ -39,6 +41,7 @@ struct Stats
 {
     uint32_t frames = 0, paced = 0, catchUps = 0, gaps = 0;
     uint32_t late2 = 0;          // frame starts more than 2 ms after they were due
+    double workSum = 0, workMax = 0;   // ms between a frame's start and its end (emulation)
     double lateMax = 0;          // ms
     double fillSum = 0, minFillShare = 2, adjustSum = 0;
     uint32_t buffer = 0;
@@ -51,18 +54,33 @@ std::atomic<uint32_t> hqFrames{0}, hqActiveFrames{0};
 
 // until "due": a high resolution timer of this thread's own (not timeBeginPeriod, which
 // changes the timer of the whole program), the last bit by looking at the clock
+std::atomic<int> waitKind{0};   // for the log: 1 high resolution timer, 2 Sleep at 1 ms
+
 void waitUntil(Clock::time_point due)
 {
     using namespace std::chrono;
 #ifdef _WIN32
-    constexpr auto margin = microseconds(1200);
+    // a high resolution timer of this thread's own; if Windows has none (before Windows 10
+    // 1803), Sleep with the timer at 1 ms (else Sleep wakes up to 15.6 ms late). Then the last
+    // 1.5 ms by looking at the clock.
+    constexpr auto margin = microseconds(1500);
     thread_local struct Timer
     {
         HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+        Timer()
+        {
+            if (!h)
+            {
+                timeBeginPeriod(1);
+                waitKind = 2;
+            }
+            else
+                waitKind = 1;
+        }
         ~Timer() { if (h) CloseHandle(h); }
     } timer;
     auto now = Clock::now();
-    if (due - now > margin + microseconds(200))
+    if (due - now > margin + microseconds(500))
     {
         if (timer.h)
         {
@@ -72,7 +90,8 @@ void waitUntil(Clock::time_point due)
         }
         else
         {
-            std::this_thread::sleep_until(due - margin);
+            const auto ms = duration_cast<milliseconds>(due - margin - now).count();
+            if (ms > 0) Sleep((DWORD)ms);
         }
     }
 #else
@@ -83,19 +102,17 @@ void waitUntil(Clock::time_point due)
 }
 }
 
-// the emulation thread as a game thread for Windows' scheduler (MMCSS "Games"): woken on time
-// even when the PC is busy - else a frame could start several ms late now and then
+// the emulation thread a little before others (THREAD_PRIORITY_HIGHEST), so it is woken on
+// time when the PC is busy. Not MMCSS ("Games"): it takes the priority away again for a part of
+// every 10 ms from a thread that uses much time, and then frames started up to 33 ms late
+// (log 20.12., 22:00)
 void raisePriority()
 {
 #ifdef _WIN32
     thread_local bool done = false;
     if (done) return;
     done = true;
-    typedef HANDLE(WINAPI * AvSet)(LPCWSTR, LPDWORD);
-    HMODULE avrt = LoadLibraryW(L"avrt.dll");
-    AvSet set = avrt ? (AvSet)(void*)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW") : nullptr;
-    DWORD index = 0;
-    if (!set || !set(L"Games", &index)) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 #endif
 }
 
@@ -146,6 +163,12 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
 
     Stats add;
     add.frames = 1;
+    if (st.running && st.lastReturn != Clock::time_point{})
+    {
+        const double work = std::chrono::duration<double, std::milli>(now - st.lastReturn).count();
+        add.workSum = work;
+        add.workMax = work;
+    }
     add.fillSum = fill / buffer;
     add.minFillShare = fill / buffer;
     add.buffer = (uint32_t)buffer;
@@ -196,8 +219,11 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
             add.lateMax = late;
         }
     }
+    st.lastReturn = Clock::now();
     std::lock_guard<std::mutex> l(statsLock);
     stats.frames += add.frames;
+    stats.workSum += add.workSum;
+    stats.workMax = std::max(stats.workMax, add.workMax);
     stats.paced += add.paced;
     stats.catchUps += add.catchUps;
     stats.fillSum += add.fillSum;
@@ -221,7 +247,7 @@ std::string TakeStats()
     const uint32_t hf = hqFrames.exchange(0), ha = hqActiveFrames.exchange(0);
     snprintf(hq, sizeof(hq), "; HQ sound %s%s", hqEnabled ? "on" : "off",
              hqEnabled ? (ha == 0 ? " (not in use: the game's own sound)" : ha < hf ? " (in use part of the time)" : " (in use)") : "");
-    char line[460];
+    char line[560];
     if (!s.frames)
     {
         if (!s.gaps) return {};
@@ -231,9 +257,11 @@ std::string TakeStats()
     snprintf(line, sizeof(line),
              "sound: ran dry %u times; frame timer %s: buffer %u samples, target %.0f %%, %.0f %% full on average "
              "(lowest %.0f %%), speed %+.2f %% on average, %u frames at once (too little sound ahead); "
-             "frames started over 2 ms late %u (latest %.1f ms)%s",
+             "frames started over 2 ms late %u (latest %.1f ms, waiting with %s); a frame took %.1f ms on average (longest %.1f ms)%s",
              s.gaps, enabled ? "on" : "off", s.buffer, 100.0 * s.targetShare, 100.0 * s.fillSum / s.frames,
-             100.0 * std::min(1.0, s.minFillShare), s.paced ? 100.0 * -s.adjustSum / s.paced : 0.0, s.catchUps, s.late2, s.lateMax, hq);
+             100.0 * std::min(1.0, s.minFillShare), s.paced ? 100.0 * -s.adjustSum / s.paced : 0.0, s.catchUps, s.late2, s.lateMax,
+             waitKind.load() == 1 ? "high resolution timer" : waitKind.load() == 2 ? "Sleep at 1 ms" : "-",
+             s.workSum / s.frames, s.workMax, hq);
     return line;
 }
 

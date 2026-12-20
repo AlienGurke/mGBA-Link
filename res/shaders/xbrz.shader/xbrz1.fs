@@ -1,5 +1,6 @@
 /*
-   xBRZ pixel-art scaler for mGBA-Link, at the size of the window ("freescale")
+   xBRZ pixel-art scaler for mGBA-Link, pass 2 of 2: at the size of the window ("freescale"),
+   from the pixels and corner blends of pass 1 (a few reads per pixel)
    xBRZ: Copyright (C) Zenju (zenju AT gmx DOT de), GPL-3.0 (with the HqMAME exception)
    The freescale idea (blending by the distance to each edge line at any output size)
    after the libretro xbrz-freescale shader. This file: GPL-3.0-or-later.
@@ -15,13 +16,9 @@ varying vec2 texCoord;
 uniform sampler2D tex;
 uniform vec2 texSize;
 
-// With the OpenGL renderer at a higher resolution (2x-10x) the picture comes in already made
-// bigger: plain pixels as blocks of n x n, rotated/zoomed parts (Mode 7) in fine detail. The
-// filter works on the game's own pixels (the blocks) and keeps the fine detail where there is
-// some. native: the game's size, n: the factor.
-vec2 native;
-float n;
-
+// the input: pass 1, 480 x 160 (left the pixels, right the corner blends) - for the GBA
+const vec2 native = vec2(240.0, 160.0);
+vec2 cell;
 const float BLEND_NONE = 0.0;
 const float BLEND_NORMAL = 1.0;
 const float BLEND_DOMINANT = 2.0;
@@ -30,7 +27,6 @@ const float EQUAL_COLOR_TOLERANCE = 30.0 / 255.0;
 const float STEEP_DIRECTION_THRESHOLD = 2.2;
 const float DOMINANT_DIRECTION_THRESHOLD = 3.6;
 
-vec2 cell;
 
 float dist(vec3 a, vec3 b) {
 	const vec3 w = vec3(0.2627, 0.6780, 0.0593);
@@ -65,20 +61,7 @@ vec2 turnBack(vec2 v, int r) {
 vec3 S(float x, float y, int r) {
 	vec2 o = turn(vec2(x, y), r);
 	vec2 c = clamp(cell + vec2(o.x, -o.y), vec2(0.0), native - 1.0);
-	return texture2D(tex, (c + 0.5) / native).rgb;
-}
-
-// how the bottom right corner (turned by r) of the pixel is blended
-float cornerBlend(int r) {
-	vec3 B = S(0.0, -1.0, r), C = S(1.0, -1.0, r), D = S(-1.0, 0.0, r), E = S(0.0, 0.0, r);
-	vec3 F = S(1.0, 0.0, r), G = S(-1.0, 1.0, r), H = S(0.0, 1.0, r), I = S(1.0, 1.0, r);
-	if ((E == F && H == I) || (E == H && F == I)) return BLEND_NONE;
-	float hf = dist(G, E) + dist(E, C) + dist(S(0.0, 2.0, r), I) + dist(I, S(2.0, 0.0, r)) + 4.0 * dist(H, F);
-	float ei = dist(D, H) + dist(H, S(1.0, 2.0, r)) + dist(B, F) + dist(F, S(2.0, 1.0, r)) + 4.0 * dist(E, I);
-	if (hf < ei && E != F && E != H) {
-		return DOMINANT_DIRECTION_THRESHOLD * hf < ei ? BLEND_DOMINANT : BLEND_NORMAL;
-	}
-	return BLEND_NONE;
+	return texture2D(tex, (c + 0.5) / vec2(native.x * 2.0, native.y)).rgb;
 }
 
 float leftRatio(vec2 center, vec2 origin, vec2 direction, vec2 scale) {
@@ -124,41 +107,25 @@ vec2 outScale(vec2 p) { return vec2(4.0); }
 vec2 outScale(vec2 p) { return 1.0 / max(abs(vec2(dFdx(p.x), dFdy(p.y))), vec2(0.0001)); }
 #endif
 
-// the hi-res picture at texel t (whole numbers)
-vec3 hi(vec2 t) { return texture2D(tex, (t + 0.5) / texSize).rgb; }
 
 void main() {
-	// how much bigger the picture already is (GBA: 240 wide; anything else: as it is)
-	n = 1.0;
-	float k = floor(texSize.x / 240.0 + 0.5);
-	if (k >= 2.0 && abs(texSize.x - 240.0 * k) < 0.5) n = k;
-	native = texSize / n;
 	vec2 p = texCoord * native;
 	cell = floor(p);
 	vec2 f = fract(p);
 	vec2 pos = vec2(f.x - 0.5, 0.5 - f.y);   // in the pixel, y down
 	vec2 scale = outScale(p);
 
-	// the corners: 0 bottom right, 1 bottom left, 2 top left, 3 top right
-	float b0 = cornerBlend(0);
-	float b1 = cornerBlend(1);
-	float b2 = cornerBlend(2);
-	float b3 = cornerBlend(3);
+	// the corners' blends from pass 1: 0 bottom right, 1 bottom left, 2 top left, 3 top right
+	float v = floor(texture2D(tex, (cell + vec2(native.x, 0.0) + 0.5) / vec2(native.x * 2.0, native.y)).r * 255.0 + 0.5);
+	float b0 = mod(v, 3.0);
+	float b1 = mod(floor(v / 3.0), 3.0);
+	float b2 = mod(floor(v / 9.0), 3.0);
+	float b3 = floor(v / 27.0);
 
 	vec3 res = S(0.0, 0.0, 0);
 	res = blendCorner(res, 0, b0, b3, b1, pos, scale);
 	res = blendCorner(res, 1, b1, b0, b2, pos, scale);
 	res = blendCorner(res, 2, b2, b1, b3, pos, scale);
 	res = blendCorner(res, 3, b3, b2, b0, pos, scale);
-	if (n > 1.0) {
-		// a block that is not one colour: the renderer drew finer detail here (rotated or
-		// zoomed) - that stays as it is
-		vec2 b = cell * n;
-		vec3 c0 = hi(b);
-		if (hi(b + vec2(n - 1.0, 0.0)) != c0 || hi(b + vec2(0.0, n - 1.0)) != c0 ||
-		    hi(b + vec2(n - 1.0)) != c0 || hi(b + vec2(floor(n * 0.5))) != c0) {
-			res = texture2D(tex, texCoord).rgb;
-		}
-	}
 	gl_FragColor = vec4(res, 1.0);
 }
