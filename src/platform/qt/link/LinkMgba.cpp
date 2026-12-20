@@ -12,6 +12,7 @@
 #include <QPointer>
 #include <QStringList>
 
+#include "LinkActivity.h"
 #include "LinkClient.h"
 #include "LinkLang.h"
 #include "LinkSession.h"
@@ -149,6 +150,8 @@ void GameChanged()
 
 void Shutdown()
 {
+    // the game's play time up to now into its file first (the background thread ends)
+    Activity::End();
     // a save on its way to the 3DS gets its moment (and its backup), then the connection goes
     Session::Get().Shutdown();
     Get().Disconnect();
@@ -308,5 +311,21 @@ bool GbaKeys(uint32_t& keys, bool& fastForward)
     return true;
 }
 
+
+// ------------------------------------------------------------------ play time
+
+void PlayGameStarted(const void* rom, size_t romSize, const char* baseName)
+{
+    Activity::GameStarted(static_cast<const uint8_t*>(rom), rom ? romSize : 0, baseName);
+}
+
+void PlayFrame() { Activity::FrameDone(); }
+void PlayGameEnded() { Activity::GameEnded(); }
+void SetPlayTimeEnabled(bool on) { Activity::SetEnabled(on); }
+bool PlayTimeEnabled() { return Activity::Enabled(); }
+void SetPlayTimeSend(bool on) { Activity::SetSend(on); }
+bool PlayTimeSend() { return Activity::Send(); }
+QString OpenDashboard() { return QString::fromStdString(Activity::OpenDashboard()); }
+QString PlayTimeFolder() { return QString::fromStdString(Activity::Folder()); }
 
 }
