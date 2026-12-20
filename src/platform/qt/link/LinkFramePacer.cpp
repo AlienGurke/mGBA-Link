@@ -116,6 +116,14 @@ void raisePriority()
     if (done) return;
     done = true;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // the Windows timer at 1 ms for this program (other waits in it, e.g. the sound output's,
+    // then wake on time too)
+    static bool timerSet = false;
+    if (!timerSet)
+    {
+        timerSet = true;
+        timeBeginPeriod(1);
+    }
     struct PowerThrottlingState
     {
         ULONG Version, ControlMask, StateMask;
@@ -264,8 +272,10 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
 std::atomic<uint64_t> consumedSamples{0};
 std::atomic<unsigned> consumedCalls{0};
 std::atomic<int> consumedRate{0};
-void AddConsumed(uint64_t samples, int rate, unsigned calls)
+std::atomic<const char*> cardInfo{nullptr};
+void AddConsumed(uint64_t samples, int rate, unsigned calls, const char* driverInfo)
 {
+    cardInfo = driverInfo;
     consumedSamples += samples;
     consumedCalls += calls;
     if (rate > 0) consumedRate = rate;
@@ -281,11 +291,12 @@ std::string TakeStats()
     lastTake = takeNow;
     const uint64_t took = consumedSamples.exchange(0);
     const unsigned tookCalls = consumedCalls.exchange(0);
-    char card[160] = "";
+    char card[260] = "";
     if (takeSecs > 1.0 && consumedRate > 0)
     {
-        snprintf(card, sizeof(card), "; the sound card took %.0f samples/s (it runs at %d), %.0f times/s",
-                 took / takeSecs, consumedRate.load(), tookCalls / takeSecs);
+        const char* ci = cardInfo.load();
+        snprintf(card, sizeof(card), "; the sound card took %.0f samples/s (it runs at %d), %.0f times/s (%s)",
+                 took / takeSecs, consumedRate.load(), tookCalls / takeSecs, ci && *ci ? ci : "?");
     }
     Stats s;
     {

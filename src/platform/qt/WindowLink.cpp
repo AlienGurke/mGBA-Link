@@ -411,6 +411,14 @@ void Window::linkBuildMenu() {
 		m_config->setQtOption("framePacer", on, "link");
 		changeRenderer();
 	}, "linkPc");
+	toggle("menu.novrr", "linkNoVrr", linkFullScreenNoVrr(), [this](bool on) {
+		m_config->setQtOption("fullscreenNoVrr", on, "link");
+		if (isFullScreen()) {
+			// takes effect at once: full screen again with / without the border
+			exitFullScreen();
+			enterFullScreen();
+		}
+	}, "linkPc");
 	toggle("menu.blackout", "linkBlackout", m_linkBlackout, [this](bool on) {
 		m_linkBlackout = on;
 		m_config->setQtOption("blackout", on, "link");
@@ -941,3 +949,7 @@ bool Window::nativeEvent(const QByteArray& eventType, void* message, long* resul
 	return QMainWindow::nativeEvent(eventType, message, result);
 }
 #endif
+
+bool Window::linkFullScreenNoVrr() const {
+	return linkFlag(m_config, "fullscreenNoVrr", true);
+}

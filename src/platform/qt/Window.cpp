@@ -892,15 +892,20 @@ void Window::enterFullScreen() {
 	if (!windowHandle()) {
 		winId();
 	}
+	// (setting "Full screen without G-Sync", on by default - off: no border, G-Sync / FreeSync
+	// can take over in full screen)
+	const bool noVrr = linkFullScreenNoVrr();
 	if (windowHandle()) {
-		QWindowsWindowFunctions::setHasBorderInFullScreen(windowHandle(), true);
+		QWindowsWindowFunctions::setHasBorderInFullScreen(windowHandle(), noVrr);
 	}
 #endif
 	showFullScreen();
-#ifdef Q_OS_WIN
-	linkFullScreenFrame(true);
+#if defined(Q_OS_WIN) && defined(M_LINK_WIN_FULLSCREEN_BORDER)
+	if (noVrr) {
+		linkFullScreenFrame(true);
+	}
 #endif
-	Link::Session::Log("picture on the PC: full screen");
+	Link::Session::Log(linkFullScreenNoVrr() ? "picture on the PC: full screen (without G-Sync)" : "picture on the PC: full screen (G-Sync allowed)");
 #ifndef Q_OS_MAC
 	if (m_controller && !m_controller->isPaused()) {
 		menuBar()->hide();
@@ -917,7 +922,7 @@ void Window::exitFullScreen() {
 #ifdef Q_OS_WIN
 	linkFullScreenFrame(false);
 #endif
-Link::Session::Log("picture on the PC: window");
+	Link::Session::Log("picture on the PC: window");
 		showNormal();
 }
 

@@ -156,6 +156,7 @@ private slots:
 	void reloadDisplayDriver();
 	void attachDisplay();
 	void linkFullScreenFrame(bool fullScreen);
+	bool linkFullScreenNoVrr() const;
 	void changeRenderer();
 
 	void tryMakePortable();

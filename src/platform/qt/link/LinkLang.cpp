@@ -92,6 +92,7 @@ const Entry kTexts[] = {
     {"menu.filter", "Pixel filter", "Pixel-Filter"},
     {"menu.hqsound", "HQ sound (clear music in games with Nintendo's sound engine, e.g. Pokemon)", "HQ-Ton (klare Musik bei Spielen mit Nintendos Musik-Engine, z. B. Pokémon)"},
     {"menu.pacer", "Even frame timing, sound without dropouts", "Gleichmäßiger Bildtakt, Ton ohne Aussetzer"},
+    {"menu.novrr", "Full screen without G-Sync / FreeSync (normal colors on OLED)", "Vollbild ohne G-Sync / FreeSync (normale Farben auf OLED)"},
     {"menu.filter.off", "Off", "Aus"},
     {"menu.filter.mmpx", "MMPX (keeps the pixel look)", "MMPX (behält den Pixel-Look)"},
     {"menu.filter.xbrz", "xBRZ (smooth edges)", "xBRZ (glatte Kanten)"},

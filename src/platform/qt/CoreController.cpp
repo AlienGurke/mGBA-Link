@@ -1321,7 +1321,7 @@ void CoreController::finishFrame() {
 			int rate = 0;
 			unsigned calls = 0;
 			const uint64_t took = mSDLAudioTakeConsumed(&rate, &calls);
-			Link::FramePacer::AddConsumed(took, rate, calls);
+			Link::FramePacer::AddConsumed(took, rate, calls, mSDLAudioDriverInfo());
 		}
 #endif
 		const mCoreSync& sync = m_threadContext.impl->sync;

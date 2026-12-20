@@ -5,6 +5,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "sdl-audio.h"
 
+#include <stdio.h>
+
 #include <mgba/core/core.h>
 #include <mgba/core/thread.h>
 #include <mgba/internal/gba/audio.h>
@@ -30,6 +32,10 @@ unsigned mSDLAudioTakeGaps(void) {
 static uint64_t _consumed;
 static int _deviceRate;
 static unsigned _calls;
+static char _driverInfo[96];
+const char* mSDLAudioDriverInfo(void) {
+	return _driverInfo;
+}
 uint64_t mSDLAudioTakeConsumed(int* rate, unsigned* calls) {
 	if (rate) {
 		*rate = _deviceRate;
@@ -42,14 +48,39 @@ uint64_t mSDLAudioTakeConsumed(int* rate, unsigned* calls) {
 
 bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext) {
 #if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
-	if (!getenv("SDL_AUDIODRIVER")) {
-		_putenv_s("SDL_AUDIODRIVER", "directsound");
+	// mGBA-Link: WASAPI (Windows' own sound system, woken by the sound card for every piece)
+	// instead of DirectSound. SDL's DirectSound output looks every 1 ms where the sound card's
+	// play position is and fills the piece after it; when the position moves in bigger steps
+	// than a piece (sound devices that work in 20 ms or larger steps) it skipped pieces - they
+	// played old sound again (constant crackle) and the card got only ~45100 instead of 48000
+	// samples a second, so the emulation slowed to 56 frames/s (log 21.12. 00:21).
+	// DirectSound stays as the fallback if WASAPI does not open.
+	static int ownDriverState = -1;   // -1 not decided, 0 the user set SDL_AUDIODRIVER, 1 ours
+	static bool wasapiFailed = false;
+	if (ownDriverState < 0) {
+		ownDriverState = getenv("SDL_AUDIODRIVER") ? 0 : 1;
+	}
+	bool ownDriver = ownDriverState == 1 && !wasapiFailed;
+	if (ownDriverState == 1) {
+		_putenv_s("SDL_AUDIODRIVER", wasapiFailed ? "directsound" : "wasapi");
 	}
 #endif
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+#if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
+		if (ownDriver) {
+			wasapiFailed = true;
+			_putenv_s("SDL_AUDIODRIVER", "directsound");
+			if (SDL_InitSubSystem(SDL_INIT_AUDIO) >= 0) {
+				goto audioReady;
+			}
+		}
+#endif
 		mLOG(SDL_AUDIO, ERROR, "Could not initialize SDL sound system: %s", SDL_GetError());
 		return false;
 	}
+#if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
+audioReady:
+#endif
 
 	context->desiredSpec.freq = context->sampleRate;
 	context->desiredSpec.format = AUDIO_S16SYS;
@@ -60,6 +91,17 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 	context->deviceId = SDL_OpenAudioDevice(0, 0, &context->desiredSpec, &context->obtainedSpec, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+#if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
+	if (context->deviceId == 0 && ownDriver) {
+		// WASAPI did not open the device: DirectSound as before
+		SDL_QuitSubSystem(SDL_INIT_AUDIO);
+		wasapiFailed = true;
+		_putenv_s("SDL_AUDIODRIVER", "directsound");
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO) >= 0) {
+			context->deviceId = SDL_OpenAudioDevice(0, 0, &context->desiredSpec, &context->obtainedSpec, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+		}
+	}
+#endif
 	if (context->deviceId == 0) {
 #else
 	if (SDL_OpenAudio(&context->desiredSpec, &context->obtainedSpec) < 0) {
@@ -67,6 +109,13 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 		mLOG(SDL_AUDIO, ERROR, "Could not open SDL sound system");
 		return false;
 	}
+#if SDL_VERSION_ATLEAST(2, 0, 0)
+	{
+		const char* drv = SDL_GetCurrentAudioDriver();
+		snprintf(_driverInfo, sizeof(_driverInfo), "%s, %d Hz, %d samples a piece", drv ? drv : "?",
+		         context->obtainedSpec.freq, (int) context->obtainedSpec.samples);
+	}
+#endif
 	context->core = 0;
 
 	if (threadContext) {

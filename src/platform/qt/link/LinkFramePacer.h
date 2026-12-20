@@ -30,7 +30,7 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
 void SetHqSound(bool enabled, bool active, uint32_t underflowsTotal);
 
 // the sound card took this many samples (at its rate) in so many calls - for the log
-void AddConsumed(uint64_t samples, int rate, unsigned calls);
+void AddConsumed(uint64_t samples, int rate, unsigned calls, const char* driverInfo);
 
 // for the log (every 10 s, with the frame line): "" when nothing to say
 std::string TakeStats();
