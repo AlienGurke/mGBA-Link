@@ -40,6 +40,7 @@ private:
 	bool m_drawFrameCounter = false;
 
 	QPoint m_local;
+	QSize m_size;   // (mGBA-Link: the messages small, in a box at the bottom left)
 	QPixmap m_pixmap;
 	QPixmap m_pixmapBuffer;
 

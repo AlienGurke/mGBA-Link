@@ -7,7 +7,11 @@
 
 #include "GBAApp.h"
 
+#include <QGuiApplication>
 #include <QPainter>
+#include <QtMath>
+
+#include <algorithm>
 
 #include <mgba/gba/interface.h>
 
@@ -34,7 +38,11 @@ void MessagePainter::resize(const QSize& size, qreal scaleFactor) {
 	m_scaleFactor = scaleFactor;
 	m_world.reset();
 	m_world.scale(area / 170., area / 170.);
-	m_local = QPoint(area / 80., drawH - m_messageFont.pixelSize() * m_world.m22() * 1.3);
+	m_size = size;
+	// mGBA-Link: messages small in a dark, see-through box at the bottom left (as in
+	// melonDS-Link) - a bit bigger in a big window, never filling the bottom of the game
+	m_messageFont = QGuiApplication::font();
+	m_messageFont.setPixelSize(std::clamp((int) (drawH / 62), 12, 20));
 
 	QFontMetrics metrics(m_frameFont);
 	m_framePoint = QPoint(drawW / m_world.m11() - metrics.height() * 0.1, metrics.height() * 0.75);
@@ -50,26 +58,27 @@ void MessagePainter::redraw() {
 		m_pixmap = m_pixmapBuffer;
 		return;
 	}
-	m_message.prepare(m_world, m_messageFont);
-	QSizeF sizef = m_message.size() * m_scaleFactor;
-	m_pixmapBuffer = QPixmap(sizef.width() * m_world.m11(), sizef.height() * m_world.m22());
+	// mGBA-Link: small text in a rounded, see-through dark box
+	const int pad = std::max(4, m_messageFont.pixelSize() / 2);
+	const int margin = std::max(6, m_messageFont.pixelSize() * 2 / 3);
+	m_message.setTextWidth(std::max(100, m_size.width() - 2 * (margin + pad)));
+	m_message.prepare(QTransform(), m_messageFont);
+	const QSizeF text = m_message.size();
+	const QSizeF box(text.width() + 2 * pad, text.height() + pad * 1.2);
+	m_pixmapBuffer = QPixmap(qCeil(box.width() * m_scaleFactor), qCeil(box.height() * m_scaleFactor));
 	m_pixmapBuffer.setDevicePixelRatio(m_scaleFactor);
 	m_pixmapBuffer.fill(Qt::transparent);
 
 	QPainter painter(&m_pixmapBuffer);
-	painter.setWorldTransform(m_world);
 	painter.setRenderHint(QPainter::Antialiasing);
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(QColor(0, 0, 0, 150));
+	painter.drawRoundedRect(QRectF(QPointF(0, 0), box), pad * 0.9, pad * 0.9);
 	painter.setFont(m_messageFont);
-	painter.setPen(Qt::black);
-	const static int ITERATIONS = 11;
-	for (int i = 0; i < ITERATIONS; ++i) {
-		painter.save();
-		painter.translate(cos(i * 2.0 * M_PI / ITERATIONS) * 0.8, sin(i * 2.0 * M_PI / ITERATIONS) * 0.8);
-		painter.drawStaticText(0, 0, m_message);
-		painter.restore();
-	}
-	painter.setPen(Qt::white);
-	painter.drawStaticText(0, 0, m_message);
+	painter.setPen(QColor(255, 255, 255, 235));
+	painter.drawStaticText(QPointF(pad, pad * 0.6), m_message);
+	painter.end();
+	m_local = QPoint(margin, m_size.height() - (int) box.height() - margin);
 	m_pixmap = m_pixmapBuffer;
 }
 
