@@ -104,6 +104,7 @@ static void _mp2kInit(void* cpu, struct mCPUComponent* component) {
 	mixer->fifoHalf[1] = 1;
 	mixer->fifoMp2k[0] = false;
 	mixer->fifoMp2k[1] = false;
+	mixer->underflows = 0;
 	mixer->unsupported = false;
 	mixer->active = false;
 	_reset(mixer);
@@ -488,5 +489,8 @@ static void _mp2kStep(struct GBAAudioMixer* mixer) {
 		mixer->outB = mixer->out[r][1];
 		++mixer->outRead;
 	}
-	// (empty - only if the emulation ran far ahead of the frames: the last value again)
+	else {
+		// (empty - only if the emulation ran far ahead of the frames: the last value again)
+		++mixer->underflows;
+	}
 }

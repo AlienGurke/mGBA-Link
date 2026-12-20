@@ -27,7 +27,7 @@ bool Enabled();
 void FrameDone(bool active, double fill, double buffer, double fps, unsigned gaps);
 
 // HQ sound (MP2K mixer) in use this frame - for the log line
-void SetHqSound(bool enabled, bool active);
+void SetHqSound(bool enabled, bool active, uint32_t underflowsTotal);
 
 // for the log (every 10 s, with the frame line): "" when nothing to say
 std::string TakeStats();

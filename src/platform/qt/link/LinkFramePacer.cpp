@@ -50,7 +50,7 @@ struct Stats
 std::mutex statsLock;
 Stats stats;
 std::atomic<bool> hqEnabled{false};
-std::atomic<uint32_t> hqFrames{0}, hqActiveFrames{0};
+std::atomic<uint32_t> hqFrames{0}, hqActiveFrames{0}, hqUnderflows{0};
 
 // until "due": a high resolution timer of this thread's own (not timeBeginPeriod, which
 // changes the timer of the whole program), the last bit by looking at the clock
@@ -143,8 +143,9 @@ void raisePriority()
 
 void SetEnabled(bool on) { enabled = on; }
 
-void SetHqSound(bool on, bool active)
+void SetHqSound(bool on, bool active, uint32_t underflowsTotal)
 {
+    hqUnderflows = underflowsTotal;
     hqEnabled = on;
     ++hqFrames;
     if (active) ++hqActiveFrames;
@@ -268,10 +269,15 @@ std::string TakeStats()
         s = stats;
         stats = Stats{};
     }
-    char hq[96];
+    char hq[160];
     const uint32_t hf = hqFrames.exchange(0), ha = hqActiveFrames.exchange(0);
-    snprintf(hq, sizeof(hq), "; HQ sound %s%s", hqEnabled ? "on" : "off",
-             hqEnabled ? (ha == 0 ? " (not in use: the game's own sound)" : ha < hf ? " (in use part of the time)" : " (in use)") : "");
+    static uint32_t lastUnderflows = 0;
+    const uint32_t uf = hqUnderflows.load();
+    const uint32_t newUnderflows = uf >= lastUnderflows ? uf - lastUnderflows : uf;
+    lastUnderflows = uf;
+    snprintf(hq, sizeof(hq), "; HQ sound %s%s, its samples late %u times", hqEnabled ? "on" : "off",
+             hqEnabled ? (ha == 0 ? " (not in use: the game's own sound)" : ha < hf ? " (in use part of the time)" : " (in use)") : "",
+             newUnderflows);
     char line[560];
     if (!s.frames)
     {

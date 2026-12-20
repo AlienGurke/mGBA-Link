@@ -312,6 +312,7 @@ struct GBAAudioMixer {
 	// dropped or played twice when the frame and the sample grid don't line up
 	float out[GBA_HQ_RING][2];
 	uint32_t outWrite, outRead;
+	uint32_t underflows;   // a sample was due but none was mixed yet (for the log)
 
 	float outA, outB;      // this sample (in units of the game's 8-bit buffer)
 };
