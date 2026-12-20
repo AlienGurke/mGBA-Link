@@ -26,11 +26,11 @@
 #include "SettingsView.h"
 #ifdef ENABLE_SCRIPTING
 #include "scripting/ScriptingController.h"
+#endif
 
 namespace Link {
 enum class Note;   // (link/LinkClient.h)
 }
-#endif
 
 namespace QGBA {
 
@@ -226,7 +226,8 @@ private:
 	qint64 m_linkStatusShownMs = 0;
 	uint32_t m_linkStatusConn = 0;
 	int m_linkWarnedAt = 101;
-	std::atomic<bool> m_linkGameRunning{false};   // (read by background work of the link)
+	std::atomic<bool> m_linkGameRunning{false};
+	std::atomic<bool>* m_linkGameRunningShared = nullptr;   // (read by background work of the link)
 	QString linkRunningGame() const;
 	QTimer m_linkTimer;
 	int m_linkLastState = -1;

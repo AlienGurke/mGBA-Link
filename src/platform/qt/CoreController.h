@@ -101,6 +101,7 @@ public:
 	// mGBA-Link: this game takes the 3DS's buttons and sends its picture to the 3DS (the first
 	// player's window only)
 	void setLinkPort(bool on) { m_linkPort = on; }
+	bool isLinkPort() const { return m_linkPort; }
 	// mGBA-Link: this game was started from the 3DS (its ROM name without extension): its saves
 	// go back to the 3DS. Set before it starts.
 	void setLinkGame(const QString& game) { m_linkGame = game; }

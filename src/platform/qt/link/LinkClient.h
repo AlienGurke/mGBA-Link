@@ -282,6 +282,7 @@ public:
 private:
     std::atomic<int> topSize { 1 };           // the top DS screen on the 3DS: 0 1:1, 1 enlarged, 2 full screen
     std::atomic<bool> lidClosed { false };    // closed (and awake): nobody sees the picture
+    std::atomic<bool> gbaTimeKnown { false };   // the 3DS app keeps GBA games out of its Activity Log
     std::atomic<bool> idle { false };         // Azahar is the active emulator on the 3DS
     std::atomic<uint32_t> options { 0 };      // LINK_OPT_* last sent
     bool timeJumpTold = false;                // "time jump on the 3DS" said once

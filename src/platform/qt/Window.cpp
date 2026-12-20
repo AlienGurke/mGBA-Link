@@ -1263,7 +1263,18 @@ void Window::linkSetup() {
 		}
 	}
 	linkApplySettings();
-	Link::Session::EmuActive = [this]() { return m_linkGameRunning.load(); };
+	// once: the sound buffer of mGBA's old default (1536, 35 ms) to mGBA-Link's (512) - with it
+	// the frames came in pairs (the 3DS got 29 pictures a second). Another value chosen stays.
+	if (m_config->getQtOption("audioBuffersMigrated", "link").isNull()) {
+		m_config->setQtOption("audioBuffersMigrated", true, "link");
+		if (m_config->getOption("audioBuffers") == QLatin1String("1536")) {
+			m_config->setOption("audioBuffers", 512);
+		}
+	}
+	// (read by background work that may outlive this window: a flag of its own, not the window)
+	static std::atomic<bool>* s_running = new std::atomic<bool>(false);
+	m_linkGameRunningShared = s_running;
+	Link::Session::EmuActive = []() { return s_running->load(); };
 	Link::Mgba::SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
 	Link::Mgba::SetOnHostFound(this, [this](const QString& host, const QString& console) {
 		// a console found on the network: kept, so the search takes this 3DS again later
@@ -1401,6 +1412,9 @@ QString Window::linkRunningGame() const {
 void Window::linkGames(int state) {
 	const bool running = m_controller && !m_controller->isPaused();
 	m_linkGameRunning = (bool) m_controller;
+	if (m_linkGameRunningShared) {
+		*m_linkGameRunningShared = (bool) m_controller;
+	}
 	const bool fromLink = m_controller && !m_controller->linkGame().isEmpty();
 
 	// the 3DS went away (WiFi gone, app closed) during a game it started: paused, so nothing

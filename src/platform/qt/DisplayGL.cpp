@@ -1023,7 +1023,8 @@ void PainterGL::linkCapture() {
 		linkCollect();
 	}
 	uint64_t frame = 0;
-	if (!Link::Mgba::WantsGLFrame(frame)) {
+	// (the first player's window only: in multiplayer the others never send to the 3DS)
+	if (!m_context->isLinkPort() || !Link::Mgba::WantsGLFrame(frame)) {
 		return;
 	}
 	if (QOpenGLContext::currentContext() != m_gl.get() || !m_gl->isValid()) {
@@ -1040,7 +1041,10 @@ void PainterGL::linkCapture() {
 	if (!l.checked) {
 		l.checked = true;
 		// glBlitFramebuffer, pixel buffer objects and fences: OpenGL 3.0 / OpenGL ES 3.0
-		l.usable = m_gl->format().majorVersion() >= 3;
+		// (fences: desktop OpenGL 3.2 or ARB_sync - a 3.0/3.1 driver would leave them null)
+		const QSurfaceFormat fmt = m_gl->format();
+		l.usable = m_gl->isOpenGLES() ? fmt.majorVersion() >= 3
+		                              : (fmt.version() >= qMakePair(3, 2) || m_gl->hasExtension("GL_ARB_sync"));
 		if (!l.usable) {
 			return;
 		}

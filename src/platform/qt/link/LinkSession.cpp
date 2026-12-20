@@ -824,7 +824,23 @@ bool Session::DeleteFromPC(const std::string& name, bool backups)
     std::unique_lock<std::mutex> copyLock(copyMutex, std::try_to_lock);
     if (!copyLock.owns_lock()) return false;   // being copied right now
 
+    // a save of it still on its way to the 3DS: nothing is deleted
+    if (!waitForUploads(game, 0)) return false;
+
     const QString dir = q(RomCacheDir()) + "/";
+    // the PC save is not what the 3DS has (played here without the 3DS): kept as a backup first,
+    // and then the backups stay - nothing that exists only here is ever deleted
+    std::vector<uint8_t> local;
+    if (readWholeFile(dir + q(game) + ".sav", local) && !local.empty())
+    {
+        if (ToRemote) ToRemote(local);
+        if (hashOf(local.data(), local.size()) != SyncedHash(game))
+        {
+            if (!WriteBackup(game, local.data(), (uint32_t)local.size())) return false;
+            backups = false;
+            Log("Vor dem Löschen: PC-Spielstand von " + game + " war nicht auf dem 3DS - ins Backup, Backups bleiben");
+        }
+    }
     QFile::remove(dir + q(name));
     QFile::remove(dir + q(name) + ".part");
     QFile::remove(dir + q(game) + ".sav");     // the PC copy; fetched again from the 3DS at the next start

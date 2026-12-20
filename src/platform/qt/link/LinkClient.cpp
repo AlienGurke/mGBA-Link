@@ -1217,6 +1217,7 @@ void Client::worker(std::string host)
             state = State::Disconnected;
             return;
         }
+        gbaTimeKnown = (hello.flags & LINK_HELLO_GBATIME) != 0;
         {
             std::lock_guard<std::mutex> lock(eventMutex);
             remoteLang.assign(hello.lang, strnlen(hello.lang, sizeof(hello.lang)));
@@ -1425,7 +1426,13 @@ void Client::worker(std::string host)
                 lastPing = t;
                 if (!playingUnsupported)
                 {
-                    const uint64_t tid = Activity::PlayingTid();
+                    // a GBA game: only to a 3DS app that keeps it out of its Activity Log (an
+                    // older one would note it there); this PC counts it in any case
+                    const uint64_t played = Activity::PlayingTid();
+                    const uint32_t hi = (uint32_t)(played >> 32);
+                    const bool gba = hi == 0x47424100u || hi == 0x4742412Du;
+                    const uint64_t tid = gba && !gbaTimeKnown ? 0 : played;
+                    if (gba) Activity::Set3dsLogs(played, 0);
                     if (tid != playingSent || t - playingMs >= 5000)
                     {
                         uint16_t st = 0;
@@ -1435,8 +1442,8 @@ void Client::worker(std::string host)
                         if (TryRequest(LINK_CMD_PLAYING, &tid, 8, st, &ans) == 1)
                         {
                             const bool known = st == LINK_OK && ans.size() >= 4;
-                            if (known) { if (tid) Activity::Set3dsLogs(tid, ans[0] ? 1 : 0); }
-                            else { playingUnsupported = true; Activity::Set3dsLogs(Activity::kEveryGame, 0); }   // an older 3DS app: this PC counts
+                            if (known) { if (tid && !gba) Activity::Set3dsLogs(tid, ans[0] ? 1 : 0); }
+                            else { playingUnsupported = true; if (!gba) Activity::Set3dsLogs(Activity::kEveryGame, 0); }   // an older 3DS app: this PC counts
                             if (tid != playingSent && tid != 0)
                             {
                                 char line[120];

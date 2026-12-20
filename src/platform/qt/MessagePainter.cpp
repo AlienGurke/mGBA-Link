@@ -83,8 +83,12 @@ void MessagePainter::redraw() {
 }
 
 void MessagePainter::paint(QPainter* painter) {
-	if (!m_message.text().isEmpty()) {
-		painter->drawPixmap(m_local, m_pixmap);
+	{
+		// (redraw() replaces the picture and its place in the UI thread)
+		QMutexLocker locker(&m_mutex);
+		if (!m_message.text().isEmpty()) {
+			painter->drawPixmap(m_local, m_pixmap);
+		}
 	}
 	if (m_drawFrameCounter) {
 		QString frame(tr("Frame %1").arg(m_frameCounter));
