@@ -1306,7 +1306,6 @@ void CoreController::finishFrame() {
 		}
 		++m_frameCounter;
 	}
-	updateKeys();
 
 	QMetaObject::invokeMethod(this, "frameAvailable");
 
@@ -1330,6 +1329,9 @@ void CoreController::finishFrame() {
 		Link::FramePacer::FrameDone(active, left ? (double) blip_samples_avail(left) : 0.0,
 		                            (double) core->getAudioBufferSize(core), sync.fpsTarget, gaps);
 	}
+	// the buttons (3DS, gamepad, keyboard) only now, right before the next frame is made -
+	// read before the wait they were up to a frame old by the time the game saw them
+	updateKeys();
 }
 
 void CoreController::updatePlayerSave() {
