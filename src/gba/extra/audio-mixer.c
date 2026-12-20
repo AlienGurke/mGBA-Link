@@ -1,19 +1,69 @@
 /* Copyright (c) 2013-2017 Jeffrey Pfau
+ * HQ sound for MP2K games: mGBA-Link (2026)
  *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include <mgba/internal/gba/extra/audio-mixer.h>
 
-#include <mgba/core/blip_buf.h>
+#include <mgba/internal/arm/arm.h>
 #include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/memory.h>
 #include <mgba/internal/gba/video.h>
 
-#define OVERSAMPLE 2
+#include <math.h>
+
+/* How it works
+ *
+ * Most GBA games play their music with Nintendo's MP2K engine ("m4a", "Sappy"). Once a frame
+ * the game mixes up to 12 instruments (8-bit samples) into one 8-bit buffer at a low rate
+ * (Pokemon: 13379 Hz), which DMA plays through the DirectSound FIFOs. Rounding everything to
+ * 8 bit - also quiet instruments - and holding each value for a whole step is the hiss and
+ * crackle of GBA music.
+ *
+ * Here the game keeps running exactly as it does (its own mix included, so nothing about the
+ * game changes), but what comes out of the FIFOs is replaced: once a frame we look at the
+ * engine's channels (which instrument, how fast, how loud - the volumes the game itself just
+ * worked out) and mix the same instruments again in floating point at the output rate, with
+ * cubic interpolation between their samples, and the engine's reverb. The PSG channels
+ * (square waves, noise) are not touched.
+ *
+ * Anything this does not know (compressed or reversed samples, a changed engine) switches it
+ * off for the game: then the game's own sound plays, as without HQ sound. */
+
+static bool _hqEnabled = false;
+
+void GBAAudioMixerSetHQ(bool enabled) {
+	__atomic_store_n(&_hqEnabled, enabled, __ATOMIC_RELAXED);
+}
+
+bool GBAAudioMixerHQ(void) {
+	return __atomic_load_n(&_hqEnabled, __ATOMIC_RELAXED);
+}
+
+// the parts of the engine's SoundInfo and SoundChannel we need (offsets in the game's memory)
+enum {
+	SI_MAGIC = 0x00,
+	SI_REVERB = 0x05,
+	SI_MAX_CHANS = 0x06,
+	SI_DMA_PERIOD = 0x0B,
+	SI_SAMPLES_PER_VBLANK = 0x10,
+	SI_PCM_FREQ = 0x14,
+	SI_CHANNELS = 0x50,
+	SC_SIZE = 0x40,
+	SC_STATUS = 0x00,
+	SC_TYPE = 0x01,
+	SC_ENV_RIGHT = 0x0A,
+	SC_ENV_LEFT = 0x0B,
+	SC_FREQUENCY = 0x20,
+	SC_WAVE = 0x24,
+	SC_CURRENT = 0x28,
+	SF_ON = 0xC7,
+	TYPE_FIXED = 0x08,
+};
 
 static void _mp2kInit(void* cpu, struct mCPUComponent* component);
 static void _mp2kDeinit(struct mCPUComponent* component);
-
 static bool _mp2kEngage(struct GBAAudioMixer* mixer, uint32_t address);
 static void _mp2kVblank(struct GBAAudioMixer* mixer);
 static void _mp2kStep(struct GBAAudioMixer* mixer);
@@ -26,281 +76,345 @@ void GBAAudioMixerCreate(struct GBAAudioMixer* mixer) {
 	mixer->step = _mp2kStep;
 }
 
-void _mp2kInit(void* cpu, struct mCPUComponent* component) {
+static void _reset(struct GBAAudioMixer* mixer) {
+	memset(mixer->hq, 0, sizeof(mixer->hq));
+	memset(mixer->history, 0, sizeof(mixer->history));
+	memset(mixer->historyLength, 0, sizeof(mixer->historyLength));
+	mixer->frame = 0;
+	mixer->segmentFraction = 0;
+	mixer->segmentRead = 0;
+	mixer->outA = 0;
+	mixer->outB = 0;
+}
+
+static void _mp2kInit(void* cpu, struct mCPUComponent* component) {
 	struct ARMCore* arm = cpu;
 	struct GBA* gba = (struct GBA*) arm->master;
 	struct GBAAudioMixer* mixer = (struct GBAAudioMixer*) component;
 	gba->audio.mixer = mixer;
 	mixer->p = &gba->audio;
 	mixer->contextAddress = 0;
-	mixer->tempo = 120.0 / 75.0;
-	mixer->frame = 0;
-	mixer->last.left = 0;
-	mixer->last.right = 0;
-	memset(&mixer->context, 0, sizeof(mixer->context));
-	memset(&mixer->activeTracks, 0, sizeof(mixer->activeTracks));
-
-	size_t i;
-	for (i = 0; i < MP2K_MAX_SOUND_CHANNELS; ++i) {
-		mixer->activeTracks[i].channel = &mixer->context.chans[i];
-		CircleBufferInit(&mixer->activeTracks[i].buffer, 0x10000);
-	}
+	mixer->fifoHalf[0] = 0;
+	mixer->fifoHalf[1] = 1;
+	mixer->unsupported = false;
+	mixer->active = false;
+	_reset(mixer);
 }
 
-void _mp2kDeinit(struct mCPUComponent* component) {
-	struct GBAAudioMixer* mixer = (struct GBAAudioMixer*) component;
-	size_t i;
-	for (i = 0; i < MP2K_MAX_SOUND_CHANNELS; ++i) {
-		CircleBufferDeinit(&mixer->activeTracks[i].buffer);
-	}
+static void _mp2kDeinit(struct mCPUComponent* component) {
+	UNUSED(component);
 }
 
-static void _loadInstrument(struct ARMCore* cpu, struct GBAMP2kInstrument* instrument, uint32_t base) {
-	struct ARMMemory* memory = &cpu->memory;
-	instrument->type = memory->load8(cpu, base + offsetof(struct GBAMP2kInstrument, type), 0);
-	instrument->key = memory->load8(cpu, base + offsetof(struct GBAMP2kInstrument, key), 0);
-	instrument->length = memory->load8(cpu, base + offsetof(struct GBAMP2kInstrument, length), 0);
-	instrument->ps.pan = memory->load8(cpu, base + offsetof(struct GBAMP2kInstrument, ps.pan), 0);
-	if (instrument->type == 0x40 || instrument->type == 0x80) {
-		instrument->data.subTable = memory->load32(cpu, base + offsetof(struct GBAMP2kInstrument, data.subTable), 0);
-		instrument->extInfo.map = memory->load32(cpu, base + offsetof(struct GBAMP2kInstrument, extInfo.map), 0);
-	} else {
-		instrument->data.waveData = memory->load32(cpu, base + offsetof(struct GBAMP2kInstrument, data.waveData), 0);
-		instrument->extInfo.adsr.attack = memory->load8(cpu, base + offsetof(struct GBAMP2kInstrument, extInfo.adsr.attack), 0);
-		instrument->extInfo.adsr.decay = memory->load8(cpu, base + offsetof(struct GBAMP2kInstrument, extInfo.adsr.decay), 0);
-		instrument->extInfo.adsr.sustain = memory->load8(cpu, base + offsetof(struct GBAMP2kInstrument, extInfo.adsr.sustain), 0);
-		instrument->extInfo.adsr.release = memory->load8(cpu, base + offsetof(struct GBAMP2kInstrument, extInfo.adsr.release), 0);
-	}
-}
-
-static void _lookupInstrument(struct ARMCore* cpu, struct GBAMP2kInstrument* instrument, uint8_t key) {
-	struct ARMMemory* memory = &cpu->memory;
-	if (instrument->type == 0x40) {
-		uint32_t subInstrumentBase = instrument->data.subTable;
-		uint32_t keyTable = instrument->extInfo.map;
-		uint8_t id = memory->load8(cpu, keyTable + key, 0);
-		subInstrumentBase += 12 * id;
-		_loadInstrument(cpu, instrument, subInstrumentBase);
-	}
-	if (instrument->type == 0x80) {
-		uint32_t subInstrumentBase = instrument->data.subTable;
-		subInstrumentBase += 12 * key;
-		_loadInstrument(cpu, instrument, subInstrumentBase);
-	}
-}
-
-static void _stepSample(struct GBAAudioMixer* mixer, struct GBAMP2kTrack* track) {
-	struct ARMCore* cpu = mixer->p->p->cpu;
-	struct ARMMemory* memory = &cpu->memory;
-	uint32_t headerAddress;
-	struct GBAMP2kInstrument instrument = track->track.instrument;
-
-	uint8_t note = track->track.key;
-	_lookupInstrument(cpu, &instrument, note);
-	double freq;
-
-	switch (instrument.type) {
-	case 0x00:
-	case 0x08:
-	case 0x40:
-	case 0x80:
-		freq = GBA_ARM7TDMI_FREQUENCY / (double) track->channel->freq;
-		break;
-	default:
-		// We don't care about PSG channels
-		return;
-	}
-	headerAddress = instrument.data.waveData;
-	if (headerAddress < 0x20) {
-		mLOG(GBA_AUDIO, ERROR, "Audio track has invalid instrument");
-		return;
-	}
-	uint32_t loopOffset = memory->load32(cpu, headerAddress + 0x8, 0);
-	uint32_t endOffset = memory->load32(cpu, headerAddress + 0xC, 0);
-	uint32_t sampleBase = headerAddress + 0x10;
-	uint32_t sampleI = track->samplePlaying;
-	double sampleOffset = track->currentOffset;
-	double updates = VIDEO_TOTAL_LENGTH / (mixer->tempo * mixer->p->sampleInterval / OVERSAMPLE);
-	int nSample;
-	for (nSample = 0; nSample < updates; ++nSample) {
-		int8_t sample = memory->load8(cpu, sampleBase + sampleI, 0);
-
-		struct mStereoSample stereo = {
-			(sample * track->channel->leftVolume * track->channel->envelopeV) >> 9,
-			(sample * track->channel->rightVolume * track->channel->envelopeV) >> 9
-		};
-
-		CircleBufferWrite16(&track->buffer, stereo.left);
-		CircleBufferWrite16(&track->buffer, stereo.right);
-
-		sampleOffset += mixer->p->sampleInterval / OVERSAMPLE;
-		while (sampleOffset > freq) {
-			sampleOffset -= freq;
-			++sampleI;
-			if (sampleI >= endOffset) {
-				sampleI = loopOffset;
-			}
-		}
-	}
-
-	track->samplePlaying = sampleI;
-	track->currentOffset = sampleOffset;
-}
-
-static void _mp2kReload(struct GBAAudioMixer* mixer) {
-	struct ARMCore* cpu = mixer->p->p->cpu;
-	struct ARMMemory* memory = &cpu->memory;
-	mixer->context.magic = memory->load32(cpu, mixer->contextAddress + offsetof(struct GBAMP2kContext, magic), 0);
-	int i;
-	for (i = 0; i < MP2K_MAX_SOUND_CHANNELS; ++i) {
-		struct GBAMP2kSoundChannel* ch = &mixer->context.chans[i];
-		struct GBAMP2kTrack* track = &mixer->activeTracks[i];
-		track->waiting = false;
-		uint32_t base = mixer->contextAddress + offsetof(struct GBAMP2kContext, chans[i]);
-
-		ch->status = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, status), 0);
-		ch->type = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, type), 0);
-		ch->rightVolume = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, rightVolume), 0);
-		ch->leftVolume = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, leftVolume), 0);
-		ch->adsr.attack = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, adsr.attack), 0);
-		ch->adsr.decay = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, adsr.decay), 0);
-		ch->adsr.sustain = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, adsr.sustain), 0);
-		ch->adsr.release = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, adsr.release), 0);
-		ch->ky = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, ky), 0);
-		ch->envelopeV = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, envelopeV), 0);
-		ch->envelopeRight = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, envelopeRight), 0);
-		ch->envelopeLeft = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, envelopeLeft), 0);
-		ch->echoVolume = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, echoVolume), 0);
-		ch->echoLength = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, echoLength), 0);
-		ch->d1 = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, d1), 0);
-		ch->d2 = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, d2), 0);
-		ch->gt = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, gt), 0);
-		ch->midiKey = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, midiKey), 0);
-		ch->ve = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, ve), 0);
-		ch->pr = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, pr), 0);
-		ch->rp = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, rp), 0);
-		ch->d3[0] = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, d3[0]), 0);
-		ch->d3[1] = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, d3[1]), 0);
-		ch->d3[2] = memory->load8(cpu, base + offsetof(struct GBAMP2kSoundChannel, d3[2]), 0);
-		ch->ct = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, ct), 0);
-		ch->fw = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, fw), 0);
-		ch->freq = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, freq), 0);
-		ch->waveData = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, waveData), 0);
-		ch->cp = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, cp), 0);
-		ch->track = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, track), 0);
-		ch->pp = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, pp), 0);
-		ch->np = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, np), 0);
-		ch->d4 = memory->load32(cpu, base + offsetof(struct GBAMP2kSoundChannel, d4), 0);
-		ch->xpi = memory->load16(cpu, base + offsetof(struct GBAMP2kSoundChannel, xpi), 0);
-		ch->xpc = memory->load16(cpu, base + offsetof(struct GBAMP2kSoundChannel, xpc), 0);
-
-		base = ch->track;
-		if (base) {
-			track->track.flags = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, flags), 0);
-			track->track.wait = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, wait), 0);
-			track->track.patternLevel = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, patternLevel), 0);
-			track->track.repN = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, repN), 0);
-			track->track.gateTime = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, gateTime), 0);
-			track->track.key = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, key), 0);
-			track->track.velocity = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, velocity), 0);
-			track->track.runningStatus = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, runningStatus), 0);
-			track->track.keyM = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, keyM), 0);
-			track->track.pitM = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, pitM), 0);
-			track->track.keyShift = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, keyShift), 0);
-			track->track.keyShiftX = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, keyShiftX), 0);
-			track->track.tune = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, tune), 0);
-			track->track.pitX = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, pitX), 0);
-			track->track.bend = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, bend), 0);
-			track->track.bendRange = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, bendRange), 0);
-			track->track.volMR = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, volMR), 0);
-			track->track.volML = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, volML), 0);
-			track->track.vol = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, vol), 0);
-			track->track.volX = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, volX), 0);
-			track->track.pan = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, pan), 0);
-			track->track.panX = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, panX), 0);
-			track->track.modM = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, modM), 0);
-			track->track.mod = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, mod), 0);
-			track->track.modT = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, modT), 0);
-			track->track.lfoSpeed = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, lfoSpeed), 0);
-			track->track.lfoSpeedC = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, lfoSpeedC), 0);
-			track->track.lfoDelay = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, lfoDelay), 0);
-			track->track.lfoDelayC = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, lfoDelayC), 0);
-			track->track.priority = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, priority), 0);
-			track->track.echoVolume = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, echoVolume), 0);
-			track->track.echoLength = memory->load8(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, echoLength), 0);
-			track->track.chan = memory->load32(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, chan), 0);
-			_loadInstrument(cpu, &track->track.instrument, base + offsetof(struct GBAMP2kMusicPlayerTrack, instrument));
-			track->track.cmdPtr = memory->load32(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, cmdPtr), 0);
-			track->track.patternStack[0] = memory->load32(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, patternStack[0]), 0);
-			track->track.patternStack[1] = memory->load32(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, patternStack[1]), 0);
-			track->track.patternStack[2] = memory->load32(cpu, base + offsetof(struct GBAMP2kMusicPlayerTrack, patternStack[2]), 0);
-		} else {
-			memset(&track->track, 0, sizeof(track->track));
-		}
-		if (track->track.runningStatus == 0xCD) {
-			// XCMD isn't supported
-			mixer->p->externalMixing = false;
-		}
-	}
-}
-
-bool _mp2kEngage(struct GBAAudioMixer* mixer, uint32_t address) {
+static bool _mp2kEngage(struct GBAAudioMixer* mixer, uint32_t address) {
 	if (address != mixer->contextAddress) {
 		mixer->contextAddress = address;
-		mixer->p->externalMixing = true;
-		_mp2kReload(mixer);
+		mixer->unsupported = false;
+		_reset(mixer);
 	}
 	return true;
 }
 
-void _mp2kStep(struct GBAAudioMixer* mixer) {
-	mixer->frame += mixer->p->sampleInterval;
-
-	while (mixer->frame >= VIDEO_TOTAL_LENGTH / mixer->tempo) {
-		int i;
-		for (i = 0; i < MP2K_MAX_SOUND_CHANNELS; ++i) {
-			struct GBAMP2kTrack* track = &mixer->activeTracks[i];
-			if (track->channel->status > 0) {
-				_stepSample(mixer, track);
-			} else {
-				track->currentOffset = 0;
-				track->samplePlaying = 0;
-				CircleBufferClear(&track->buffer);
-			}
-		}
-		mixer->frame -= VIDEO_TOTAL_LENGTH / mixer->tempo;
+// the game's memory as a pointer (ROM, EWRAM, IWRAM), or NULL if [address, +length) is not in it
+static const uint8_t* _host(struct GBA* gba, uint32_t address, uint32_t length) {
+	const struct GBAMemory* memory = &gba->memory;
+	if (length > 0x2000000) {
+		return NULL;
 	}
-
-	uint32_t interval = mixer->p->sampleInterval / OVERSAMPLE;
-	int i;
-	for (i = 0; i < OVERSAMPLE; ++i) {
-		struct mStereoSample sample = {0};
-		size_t track;
-		for (track = 0; track < MP2K_MAX_SOUND_CHANNELS; ++track) {
-			if (!mixer->activeTracks[track].channel->status) {
-				continue;
-			}
-			int16_t value;
-			CircleBufferRead16(&mixer->activeTracks[track].buffer, &value);
-			sample.left += value;
-			CircleBufferRead16(&mixer->activeTracks[track].buffer, &value);
-			sample.right += value;
+	switch (address >> 24) {
+	case REGION_CART0:
+	case REGION_CART0_EX:
+	case REGION_CART1:
+	case REGION_CART1_EX:
+	case REGION_CART2:
+	case REGION_CART2_EX: {
+		uint32_t offset = address & 0x01FFFFFF;
+		if (!memory->rom || (uint64_t) offset + length > memory->romSize) {
+			return NULL;
 		}
-		sample.left = (sample.left * mixer->p->masterVolume) >> 8;
-		sample.right = (sample.right * mixer->p->masterVolume) >> 8;
-		if (mixer->p->externalMixing) {
-			blip_add_delta(mixer->p->psg.left, mixer->p->clock + i * interval, sample.left - mixer->last.left);
-			blip_add_delta(mixer->p->psg.right, mixer->p->clock + i * interval, sample.right - mixer->last.right);
+		return (const uint8_t*) memory->rom + offset;
+	}
+	case REGION_WORKING_RAM: {
+		uint32_t offset = address & 0x00FFFFFF;
+		if ((uint64_t) offset + length > SIZE_WORKING_RAM) {
+			return NULL;
 		}
-		mixer->last = sample;
+		return (const uint8_t*) memory->wram + offset;
+	}
+	case REGION_WORKING_IRAM: {
+		uint32_t offset = address & 0x00FFFFFF;
+		if ((uint64_t) offset + length > SIZE_WORKING_IRAM) {
+			return NULL;
+		}
+		return (const uint8_t*) memory->iwram + offset;
+	}
+	default:
+		return NULL;
 	}
 }
 
-void _mp2kVblank(struct GBAAudioMixer* mixer) {
-	if (!mixer->contextAddress) {
+static uint32_t _u32(const uint8_t* p) {
+	return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+// gives up on HQ sound for this game (its own sound plays from now on)
+static void _unsupported(struct GBAAudioMixer* mixer, const char* why, uint32_t value) {
+	if (!mixer->unsupported) {
+		mLOG(GBA_AUDIO, INFO, "HQ sound off for this game: %s (0x%08X)", why, value);
+	}
+	mixer->unsupported = true;
+	mixer->active = false;
+	mixer->p->externalMixing = false;
+}
+
+// looks at the engine's channels (once a frame, after the game's sound code ran)
+static bool _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
+	struct GBA* gba = mixer->p->p;
+	const uint8_t* info = _host(gba, mixer->contextAddress, SI_CHANNELS + SC_SIZE * MP2K_MAX_SOUND_CHANNELS);
+	if (!info) {
+		_unsupported(mixer, "sound info not in memory", mixer->contextAddress);
+		return false;
+	}
+	uint32_t magic = _u32(info + SI_MAGIC);
+	if (magic != MP2K_MAGIC) {
+		// the game is just in its sound code (or it stopped the engine): the last state again
+		return magic - MP2K_MAGIC <= 8;
+	}
+	int32_t pcmFreq = (int32_t) _u32(info + SI_PCM_FREQ);
+	int32_t perVblank = (int32_t) _u32(info + SI_SAMPLES_PER_VBLANK);
+	int maxChans = info[SI_MAX_CHANS];
+	if (pcmFreq < 4000 || pcmFreq > 50000 || perVblank < 50 || perVblank > 1000 || maxChans > MP2K_MAX_SOUND_CHANNELS) {
+		_unsupported(mixer, "unknown engine settings", (uint32_t) pcmFreq);
+		return false;
+	}
+	*reverb = info[SI_REVERB];
+	*period = info[SI_DMA_PERIOD];
+
+	int i;
+	for (i = 0; i < MP2K_MAX_SOUND_CHANNELS; ++i) {
+		struct GBAAudioHQChannel* ch = &mixer->hq[i];
+		const uint8_t* sc = info + SI_CHANNELS + SC_SIZE * i;
+		uint8_t status = i < maxChans ? sc[SC_STATUS] : 0;
+		if (!(status & SF_ON)) {
+			// stopped by the game: a non-looping sample that ran out plays to its end, else
+			// it fades out within this frame (no click)
+			if (ch->playing && !ch->stopping) {
+				ch->stopping = true;
+			}
+			ch->seen = false;
+			continue;
+		}
+		uint8_t type = sc[SC_TYPE];
+		if (type & ~TYPE_FIXED) {
+			_unsupported(mixer, "instrument type", type);
+			return false;
+		}
+		uint32_t wave = _u32(sc + SC_WAVE);
+		uint32_t current = _u32(sc + SC_CURRENT);
+		float volA = sc[SC_ENV_RIGHT] / 256.f;
+		float volB = sc[SC_ENV_LEFT] / 256.f;
+		double rate = type & TYPE_FIXED ? (double) pcmFreq : (double) _u32(sc + SC_FREQUENCY);
+		const uint8_t* header = _host(gba, wave, 16);
+		if (!header) {
+			_unsupported(mixer, "wave header not in memory", wave);
+			return false;
+		}
+		uint32_t size = _u32(header + 12);
+		uint32_t gamePos = current - (wave + 16);
+
+		// a new note: another sample, or the game's position went back (not by a loop)
+		bool fresh = !ch->playing || ch->stopping || !ch->seen || ch->wave != wave;
+		bool joined = !ch->playing && !ch->seen;   // not seen before: maybe long playing already
+		uint32_t perFrame = (uint32_t) (rate * perVblank / pcmFreq) + 2;
+		if (!fresh) {
+			if (gamePos < ch->gamePos) {
+				// back: a loop (from near the end to the loop start), else started again
+				bool wrapped = ch->loop && ch->gamePos + 2 * perFrame >= ch->size && gamePos >= ch->loopStart;
+				fresh = !wrapped;
+			} else if (gamePos - ch->gamePos > 3 * perFrame) {
+				fresh = true;
+			}
+		}
+		if (fresh) {
+			uint16_t waveStatus = header[2] | (header[3] << 8);
+			const uint8_t* data = _host(gba, wave + 16, size);
+			if (!data || size == 0) {
+				_unsupported(mixer, "wave data not in memory", wave);
+				return false;
+			}
+			ch->wave = wave;
+			ch->data = (const int8_t*) data;
+			ch->size = size;
+			ch->loop = (waveStatus & 0xC000) != 0;
+			ch->loopStart = _u32(header + 8);
+			if (ch->loopStart >= size) {
+				ch->loop = false;
+			}
+			// a note started since the last look begins at its start; one that was already
+			// playing when we started looking (HQ sound switched on, a state loaded) where the
+			// game is
+			ch->pos = joined && gamePos > 2 * perFrame && gamePos < size ? gamePos : 0;
+			ch->playing = true;
+			ch->stopping = false;
+			// starts at its volume right away (a ramp from 0 would soften drums)
+			ch->volA = volA;
+			ch->volB = volB;
+		}
+		if (fresh) {
+			ch->rate = rate;
+		}
+		ch->gamePos = gamePos;
+		ch->seen = true;
+	}
+	return true;
+}
+
+static inline float _sample(const struct GBAAudioHQChannel* ch, int32_t index) {
+	if (index < 0) {
+		index = 0;
+	}
+	if ((uint32_t) index >= ch->size) {
+		if (!ch->loop) {
+			return 0.f;
+		}
+		uint32_t loopLength = ch->size - ch->loopStart;
+		index = ch->loopStart + (int32_t) ((index - ch->loopStart) % loopLength);
+	}
+	return ch->data[index];
+}
+
+// mixes one frame of output (length samples) into the newest history slot
+static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int period) {
+	struct GBA* gba = mixer->p->p;
+	mixer->frame = (mixer->frame + 1) % GBA_HQ_HISTORY;
+	float (*out)[2] = mixer->history[mixer->frame];
+	mixer->historyLength[mixer->frame] = length;
+
+	// the engine's reverb: each new value starts as a quarter of four older ones - the same
+	// place one and two buffer turns ago, both halves - times reverb/128
+	if (reverb > 0 && period >= 2 && period < GBA_HQ_HISTORY) {
+		const float (*a)[2] = (const float (*)[2]) mixer->history[(mixer->frame + GBA_HQ_HISTORY - period) % GBA_HQ_HISTORY];
+		const float (*b)[2] = (const float (*)[2]) mixer->history[(mixer->frame + GBA_HQ_HISTORY - period + 1) % GBA_HQ_HISTORY];
+		int la = mixer->historyLength[(mixer->frame + GBA_HQ_HISTORY - period) % GBA_HQ_HISTORY];
+		int lb = mixer->historyLength[(mixer->frame + GBA_HQ_HISTORY - period + 1) % GBA_HQ_HISTORY];
+		float k = reverb / 512.f;
+		int n;
+		for (n = 0; n < length; ++n) {
+			float v = 0;
+			if (n < la) {
+				v += a[n][0] + a[n][1];
+			}
+			if (n < lb) {
+				v += b[n][0] + b[n][1];
+			}
+			out[n][0] = out[n][1] = v * k;
+		}
+	} else {
+		memset(out, 0, sizeof(float) * 2 * length);
+	}
+
+	const struct GBAAudio* audio = mixer->p;
+	const double outRate = (double) GBA_ARM7TDMI_FREQUENCY / audio->sampleInterval;
+	const uint8_t* info = _host(gba, mixer->contextAddress, SI_CHANNELS + SC_SIZE * MP2K_MAX_SOUND_CHANNELS);
+	int32_t pcmFreq = info ? (int32_t) _u32(info + SI_PCM_FREQ) : 13379;
+	int i;
+	for (i = 0; i < MP2K_MAX_SOUND_CHANNELS; ++i) {
+		struct GBAAudioHQChannel* ch = &mixer->hq[i];
+		if (!ch->playing) {
+			continue;
+		}
+		const uint8_t* sc = info ? info + SI_CHANNELS + SC_SIZE * i : NULL;
+		float targetA, targetB;
+		bool ranOut = false;
+		if (sc && !ch->stopping) {
+			targetA = sc[SC_ENV_RIGHT] / 256.f;
+			targetB = sc[SC_ENV_LEFT] / 256.f;
+			ch->rate = sc[SC_TYPE] & TYPE_FIXED ? (double) pcmFreq : (double) _u32(sc + SC_FREQUENCY);
+		} else {
+			// stopped by the game: a sample that runs out within two frames plays to its end
+			// (the game stopped it because it ended), anything else fades out in this frame
+			ranOut = !ch->loop && ch->size - ch->pos <= 2.0 * length * ch->rate / outRate;
+			targetA = ranOut ? ch->volA : 0.f;
+			targetB = ranOut ? ch->volB : 0.f;
+		}
+		double rate = ch->rate;
+		double step = rate / outRate;
+		float volA = ch->volA, volB = ch->volB;
+		float dA = (targetA - volA) / length, dB = (targetB - volB) / length;
+		double pos = ch->pos;
+		int n;
+		for (n = 0; n < length; ++n) {
+			int32_t index = (int32_t) pos;
+			float t = (float) (pos - index);
+			if (!ch->loop && (uint32_t) index >= ch->size) {
+				break;
+			}
+			// cubic (Catmull-Rom) between the samples
+			float p0 = _sample(ch, index - 1);
+			float p1 = _sample(ch, index);
+			float p2 = _sample(ch, index + 1);
+			float p3 = _sample(ch, index + 2);
+			float v = p1 + 0.5f * t * (p2 - p0 + t * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + t * (3.f * (p1 - p2) + p3 - p0)));
+			out[n][0] += v * volA;
+			out[n][1] += v * volB;
+			volA += dA;
+			volB += dB;
+			pos += step;
+			if (ch->loop && pos >= ch->size) {
+				pos = ch->loopStart + fmod(pos - ch->loopStart, (double) (ch->size - ch->loopStart));
+			}
+		}
+		ch->pos = pos;
+		ch->volA = targetA;
+		ch->volB = targetB;
+		if ((ch->stopping && !ranOut) || (!ch->loop && ch->pos >= ch->size)) {
+			ch->playing = false;
+			ch->stopping = false;
+		}
+	}
+}
+
+static void _mp2kVblank(struct GBAAudioMixer* mixer) {
+	struct GBAAudio* audio = mixer->p;
+	bool want = GBAAudioMixerHQ() && mixer->contextAddress && !mixer->unsupported;
+	if (!want) {
+		if (mixer->active) {
+			mixer->active = false;
+			audio->externalMixing = false;
+			_reset(mixer);
+		}
 		return;
 	}
-	mLOG(GBA_AUDIO, DEBUG, "Frame");
-	mixer->p->externalMixing = true;
-	_mp2kReload(mixer);
+	// the samples up to now still from the last frame's mix
+	GBAAudioSample(audio, mTimingCurrentTime(&audio->p->timing));
+
+	int reverb = 0, period = 0;
+	if (!_update(mixer, &reverb, &period)) {
+		if (mixer->unsupported) {
+			return;
+		}
+	}
+	// one frame of output at the current sample rate
+	double length = (double) VIDEO_TOTAL_LENGTH / audio->sampleInterval + mixer->segmentFraction;
+	int whole = (int) length;
+	mixer->segmentFraction = length - whole;
+	if (whole > GBA_HQ_MAX_SEGMENT) {
+		whole = GBA_HQ_MAX_SEGMENT;
+	}
+	_render(mixer, whole, reverb, period);
+	mixer->segmentRead = 0;
+	mixer->active = true;
+	audio->externalMixing = true;
+}
+
+static void _mp2kStep(struct GBAAudioMixer* mixer) {
+	if (!mixer->active) {
+		return;
+	}
+	int length = mixer->historyLength[mixer->frame];
+	if (mixer->segmentRead < length) {
+		mixer->outA = mixer->history[mixer->frame][mixer->segmentRead][0];
+		mixer->outB = mixer->history[mixer->frame][mixer->segmentRead][1];
+		++mixer->segmentRead;
+	}
+	// (past the end - at most a sample at the frame's edge - the last value again)
 }

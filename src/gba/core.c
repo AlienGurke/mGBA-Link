@@ -632,8 +632,9 @@ static void _GBACoreReset(struct mCore* core) {
 	}
 
 #ifndef MINIMAL_CORE
-	int useAudioMixer;
-	if (!gbacore->audioMixer && mCoreConfigGetIntValue(&core->config, "gba.audioHle", &useAudioMixer) && useAudioMixer) {
+	// mGBA-Link: always there - it only takes over the sound with HQ sound switched on
+	// (GBAAudioMixerSetHQ) and for games with the MP2K engine
+	if (!gbacore->audioMixer) {
 		gbacore->audioMixer = malloc(sizeof(*gbacore->audioMixer));
 		GBAAudioMixerCreate(gbacore->audioMixer);
 		((struct ARMCore*) core->cpu)->components[CPU_COMPONENT_AUDIO_MIXER] = &gbacore->audioMixer->d;

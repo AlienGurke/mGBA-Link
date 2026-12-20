@@ -14,6 +14,10 @@ CXX_GUARD_START
 
 void GBAAudioMixerCreate(struct GBAAudioMixer* mixer);
 
+// mGBA-Link: HQ sound on/off (for all games; takes effect within a frame)
+void GBAAudioMixerSetHQ(bool enabled);
+bool GBAAudioMixerHQ(void);
+
 CXX_GUARD_END
 
 #endif

@@ -15,9 +15,8 @@
 #include "link/LinkActivity.h"
 #include "link/LinkClient.h"
 #include "link/LinkFramePacer.h"
-#ifdef BUILD_SDL
-#include "platform/sdl/sdl-audio.h"
-#endif
+
+#include <mgba/internal/gba/extra/audio-mixer.h>
 #include "link/LinkLang.h"
 #include "link/LinkMgba.h"
 #include "link/LinkProto.h"
@@ -201,9 +200,7 @@ void Window::linkApplySettings() {
 	m_linkStatusBigOnly = linkFlag(m_config, "statusBigOnly", false);
 	m_linkBlackout = linkFlag(m_config, "blackout", true);
 	Link::FramePacer::SetEnabled(linkFlag(m_config, "framePacer", true));
-#ifdef BUILD_SDL
-	mSDLAudioSetLowPass(linkInt(m_config, "lowPassHz", 0));
-#endif
+	GBAAudioMixerSetHQ(linkFlag(m_config, "hqSound", true));
 	m_linkStatusBattery = linkFlag(m_config, "statusBattery", true);
 	m_linkStatusWifi = linkFlag(m_config, "statusWifi", true);
 	// how the data connection sends (the WiFi test finds the best for this 3DS; until then the
@@ -397,16 +394,11 @@ void Window::linkBuildMenu() {
 			m_config->setQtOption("statusBigOnly", on, "link");
 		}, "linkStatus");
 	}
-	// the sound on the PC: a low-pass filter against the GBA's hiss (games mix at ~13 kHz)
-	submenu("menu.sound", "linkSound", "link");
-	choice("linkSound", "linkLowPass", {{"menu.lowpass.off", 0}, {"menu.lowpass.light", 11000},
-	                                    {"menu.lowpass.medium", 8000}, {"menu.lowpass.strong", 6000}},
-	       linkInt(m_config, "lowPassHz", 0), [this](int hz) {
-		m_config->setQtOption("lowPassHz", hz, "link");
-#ifdef BUILD_SDL
-		mSDLAudioSetLowPass(hz);
-#endif
-	});
+	// the sound on the PC: HQ sound for games with the MP2K engine (src/gba/extra/audio-mixer.c)
+	toggle("menu.hqsound", "linkHqSound", GBAAudioMixerHQ(), [this](bool on) {
+		GBAAudioMixerSetHQ(on);
+		m_config->setQtOption("hqSound", on, "link");
+	}, "linkPc");
 	toggle("menu.pacer", "linkPacer", Link::FramePacer::Enabled(), [this](bool on) {
 		Link::FramePacer::SetEnabled(on);
 		m_config->setQtOption("framePacer", on, "link");

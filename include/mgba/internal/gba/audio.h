@@ -259,6 +259,28 @@ struct GBAMP2kTrack {
 	bool waiting;
 };
 
+// mGBA-Link: "HQ sound" - for games with Nintendo's MP2K ("Sappy") sound engine the
+// DirectSound part is mixed here in full precision instead of the game's 8-bit mix at ~13 kHz
+// (which is where the hiss comes from); the PSG channels stay as they are.
+// See src/gba/extra/audio-mixer.c.
+#define GBA_HQ_MAX_SEGMENT 4608
+#define GBA_HQ_HISTORY 16
+
+struct GBAAudioHQChannel {
+	bool playing;
+	uint32_t wave;         // address of the wave header
+	const int8_t* data;
+	uint32_t size;
+	uint32_t loopStart;
+	bool loop;
+	double pos;            // in input samples
+	double rate;           // input samples a second
+	float volA, volB;      // envelope volume (0..1) for the first/second half of the m4a buffer
+	uint32_t gamePos;      // the game's own position at the last look
+	bool seen;             // the game had it on at the last look
+	bool stopping;         // the game stopped it: fade out within this frame
+};
+
 struct GBAAudioMixer {
 	struct mCPUComponent d;
 	struct GBAAudio* p;
@@ -269,15 +291,22 @@ struct GBAAudioMixer {
 	void (*vblank)(struct GBAAudioMixer* mixer);
 	void (*step)(struct GBAAudioMixer* mixer);
 
-	struct GBAMP2kContext context;
-	struct GBAMP2kMusicPlayerInfo player;
-	struct GBAMP2kTrack activeTracks[MP2K_MAX_SOUND_CHANNELS];
+	int fifoHalf[2];       // which half of the m4a buffer FIFO A/B plays (0 first, 1 second)
+	bool unsupported;      // the game uses something we can't mix: its own sound from now on
+	bool active;
 
-	double tempo;
-	double frame;
+	struct GBAAudioHQChannel hq[MP2K_MAX_SOUND_CHANNELS];
 
-	struct mStereoSample last;
+	// what was mixed in the last frames (for the m4a reverb), [frame][sample][half]
+	float history[GBA_HQ_HISTORY][GBA_HQ_MAX_SEGMENT][2];
+	int historyLength[GBA_HQ_HISTORY];
+	int frame;
+	double segmentFraction;
+	int segmentRead;
+
+	float outA, outB;      // this sample (in units of the game's 8-bit buffer)
 };
+
 
 void GBAAudioInit(struct GBAAudio* audio, size_t samples);
 void GBAAudioReset(struct GBAAudio* audio);

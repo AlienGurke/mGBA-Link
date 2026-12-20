@@ -5,6 +5,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include <mgba/internal/gba/audio.h>
 
+#include <math.h>
+
 #include <mgba/internal/arm/macros.h>
 #include <mgba/core/blip_buf.h>
 #include <mgba/core/sync.h>
@@ -144,12 +146,16 @@ void GBAAudioScheduleFifoDma(struct GBAAudio* audio, int number, struct GBADMA* 
 			}
 			uint32_t value = GBALoad32(audio->p->cpu, source - offsets[i], NULL);
 			if (value - MP2K_MAGIC <= MP2K_LOCK_MAX) {
+				// (mGBA-Link: which half of the engine's buffer this FIFO plays)
+				audio->mixer->fifoHalf[info->dest == (BASE_IO | REG_FIFO_A_LO) ? 0 : 1] = (int) i;
 				audio->mixer->engage(audio->mixer, source - offsets[i]);
 				break;
 			}
 		}
 		if (i == sizeof(offsets) / sizeof(*offsets)) {
 			audio->externalMixing = false;
+			// (mGBA-Link: not the MP2K engine's buffer - no HQ sound until it is again)
+			audio->mixer->contextAddress = 0;
 		}
 	}
 }
@@ -425,6 +431,28 @@ void GBAAudioSample(struct GBAAudio* audio, int32_t timestamp) {
 
 		sampleLeft = _applyBias(audio, sampleLeft);
 		sampleRight = _applyBias(audio, sampleRight);
+		if (audio->externalMixing && audio->mixer) {
+			// mGBA-Link HQ sound: the DirectSound part mixed in full precision (in units of the
+			// game's 8-bit buffer), through the FIFOs' routing and volumes, not through the
+			// 10-bit DAC
+			const struct GBAAudioMixer* mixer = audio->mixer;
+			float left = 0, right = 0;
+			float a = (mixer->fifoHalf[0] ? mixer->outB : mixer->outA) * (audio->volumeChA ? 4.f : 2.f);
+			float b = (mixer->fifoHalf[1] ? mixer->outB : mixer->outA) * (audio->volumeChB ? 4.f : 2.f);
+			if (!audio->forceDisableChA) {
+				left += audio->chALeft ? a : 0;
+				right += audio->chARight ? a : 0;
+			}
+			if (!audio->forceDisableChB) {
+				left += audio->chBLeft ? b : 0;
+				right += audio->chBRight ? b : 0;
+			}
+			const float scale = audio->masterVolume * 3 / 16.f;
+			int32_t l = sampleLeft + (int32_t) lrintf(left * scale);
+			int32_t r = sampleRight + (int32_t) lrintf(right * scale);
+			sampleLeft = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+			sampleRight = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+		}
 		audio->currentSamples[sample].left = sampleLeft;
 		audio->currentSamples[sample].right = sampleRight;
 	}
