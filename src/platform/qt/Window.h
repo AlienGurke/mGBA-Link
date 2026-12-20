@@ -25,6 +25,10 @@
 #include "SettingsView.h"
 #ifdef ENABLE_SCRIPTING
 #include "scripting/ScriptingController.h"
+
+namespace Link {
+enum class Note;   // (link/LinkClient.h)
+}
 #endif
 
 namespace QGBA {
@@ -197,6 +201,30 @@ private:
 	void linkRememberHost(const QString& host);
 	void linkShowMessage(const QString& msg);
 	void linkGames(int state);
+	// WindowLink.cpp: the 3DS Link menu and its settings
+	void linkBuildMenu();
+	void linkApplySettings();
+	void linkRetranslate(bool rebuild = true);
+	void linkEditSaved3DS();
+	QList<QPair<QString, QString>> linkSaved3DS() const;
+	QStringList linkStartHosts() const;
+	void linkSpeedTest();
+	void linkSdTest();
+	QString linkStatusText() const;
+	void linkConsoleTick(int state);
+	void linkNote(Link::Note kind, const QString& msg);   // a message unless switched off
+	QList<QPair<QString, const char*>> m_linkActionKeys;
+	QList<QPair<QString, const char*>> m_linkMenuKeys;
+	QList<std::function<void()>> m_linkRelabel;
+	bool m_linkPauseOnLoss = true;
+	bool m_linkPauseOnLid = true;
+	int m_linkStatusMode = 0;
+	bool m_linkStatusBattery = true;
+	bool m_linkStatusWifi = true;
+	QString m_linkStatusTitle;
+	qint64 m_linkStatusShownMs = 0;
+	uint32_t m_linkStatusConn = 0;
+	int m_linkWarnedAt = 101;
 	QString linkRunningGame() const;
 	QTimer m_linkTimer;
 	int m_linkLastState = -1;

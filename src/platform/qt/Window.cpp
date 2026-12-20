@@ -66,6 +66,8 @@
 #include "ShortcutController.h"
 #include "LinkTheme.h"
 #include "link/LinkMgba.h"
+#include "link/LinkClient.h"
+#include "link/LinkLang.h"
 #include "TileView.h"
 #include "VideoProxy.h"
 #include "VideoView.h"
@@ -1253,10 +1255,13 @@ void Window::linkSetup() {
 	if (!initialized) {
 		initialized = true;
 		Link::Mgba::Init(ConfigController::configDir(), LinkTheme::german());
+		// the language chosen in the menu (else the system's)
+		const QString lang = m_config->getQtOption("language", "link").toString();
+		if (!lang.isEmpty()) {
+			Link::SetLanguage(lang.toStdString());
+		}
 	}
-	Link::Mgba::SetFind(m_config->getQtOption("find3ds", "link").toBool());
-	const QVariant h264 = m_config->getQtOption("h264", "link");
-	Link::Mgba::SetH264(h264.isNull() || h264.toBool());
+	linkApplySettings();
 	Link::Mgba::SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
 	Link::Mgba::SetOnHostFound(this, [this](const QString& host, const QString& console) {
 		// a console found on the network: kept, so the search takes this 3DS again later
@@ -1272,19 +1277,28 @@ void Window::linkSetup() {
 	m_linkTimer.setInterval(100);
 	connect(&m_linkTimer, &QTimer::timeout, this, &Window::linkTick);
 	m_linkTimer.start();
-	// the 3DS used last, at once (setting, on by default)
+	// at once (setting, on by default): the saved 3DS in turn if they are used, else the last one
 	const QVariant autoconnect = m_config->getQtOption("autoconnect", "link");
-	const QString last = m_config->getQtOption("host", "link").toString();
-	if ((autoconnect.isNull() || autoconnect.toBool()) && !last.isEmpty()) {
-		Link::Mgba::Connect(last);
+	const QStringList hosts = linkStartHosts();
+	if ((autoconnect.isNull() || autoconnect.toBool()) && !hosts.isEmpty()) {
+		Link::Mgba::Connect(hosts.first(), hosts);
 	}
 }
 
+// the addresses a 3DS found on the network may be: the last one and the saved ones (if used)
 QStringList Window::linkKnownHosts() const {
 	QStringList out;
 	const QString last = m_config->getQtOption("host", "link").toString();
 	if (!last.isEmpty()) {
 		out << last;
+	}
+	const QVariant useSaved = m_config->getQtOption("useSaved", "link");
+	if (!useSaved.isNull() && useSaved.toBool()) {
+		for (const auto& e : linkSaved3DS()) {
+			if (!out.contains(e.second)) {
+				out << e.second;
+			}
+		}
 	}
 	return out;
 }
@@ -1308,13 +1322,19 @@ void Window::linkConnect() {
 	}
 	linkRememberHost(host);
 	Link::Mgba::Connect(host);
-	linkShowMessage(Link::Mgba::Tr("connect.connecting").arg(host));
+	if (Link::NoteShown(Link::Note::Connection)) {
+		linkShowMessage(Link::Mgba::Tr("connect.connecting").arg(host));
+	}
 	linkTick();
 }
 
 QString Window::linkTitleSuffix() const {
 	switch (m_linkLastState) {
 	case 2:
+		if (!m_linkStatusTitle.isEmpty()) {
+			// (3DS battery and WiFi always shown: here)
+			return QStringLiteral("  [3DS: %1 · %2]").arg(Link::Mgba::Tr("menu.state.connected"), m_linkStatusTitle);
+		}
 		return QStringLiteral("  [3DS: %1]").arg(Link::Mgba::Tr("menu.state.connected"));
 	case 1:
 		return QStringLiteral("  [3DS: %1]").arg(Link::Mgba::Tr("menu.state.connecting"));
@@ -1362,6 +1382,7 @@ void Window::linkTick() {
 	if (bar && bar->isVisible() && (m_controller || bar->currentMessage().isEmpty())) {
 		bar->hide();
 	}
+	linkConsoleTick(state);
 	linkGames(state);
 }
 
@@ -1382,10 +1403,10 @@ void Window::linkGames(int state) {
 	// the 3DS went away (WiFi gone, app closed) during a game it started: paused, so nothing
 	// happens without a controller; on when the player is back in the game on the 3DS
 	static int lastState = 0;
-	if (lastState == 2 && state == 1 && fromLink && (running || m_linkPausedByLid || m_linkPausedByMenu)) {
+	if (m_linkPauseOnLoss && lastState == 2 && state == 1 && fromLink && (running || m_linkPausedByLid || m_linkPausedByMenu)) {
 		m_controller->setPaused(true);
 		m_linkPausedByLoss = true;
-		linkShowMessage(Link::Mgba::Tr("pause.paused"));
+		linkNote(Link::Note::Pause, Link::Mgba::Tr("pause.paused"));
 	}
 	if (state == 0) {
 		m_linkPausedByLoss = false;
@@ -1396,7 +1417,7 @@ void Window::linkGames(int state) {
 		m_linkPausedByLoss = false;
 		if (m_controller && m_controller->isPaused() && !m_linkPausedByMenu && !m_linkPausedByLid) {
 			m_controller->setPaused(false);
-			linkShowMessage(Link::Mgba::Tr("pause.resumed"));
+			linkNote(Link::Note::Pause, Link::Mgba::Tr("pause.resumed"));
 		}
 	}
 	// the 3DS Link menu is open and its setting says: pause meanwhile (no message) - while the
@@ -1413,16 +1434,16 @@ void Window::linkGames(int state) {
 		}
 	}
 	// closed: paused until it is opened again
-	const bool lid = active && Link::Mgba::LidClosed();
+	const bool lid = m_linkPauseOnLid && active && Link::Mgba::LidClosed();
 	if (lid && !m_linkPausedByLid && m_controller && !m_controller->isPaused()) {
 		m_controller->setPaused(true);
 		m_linkPausedByLid = true;
-		linkShowMessage(Link::Mgba::Tr("pause.lid"));
+		linkNote(Link::Note::Pause, Link::Mgba::Tr("pause.lid"));
 	} else if (!lid && m_linkPausedByLid && state == 2) {
 		m_linkPausedByLid = false;
 		if (m_controller && m_controller->isPaused() && !m_linkPausedByMenu && !m_linkPausedByLoss) {
 			m_controller->setPaused(false);
-			linkShowMessage(Link::Mgba::Tr("pause.resumed"));
+			linkNote(Link::Note::Pause, Link::Mgba::Tr("pause.resumed"));
 		}
 	}
 	if (!m_controller) {
@@ -1436,7 +1457,7 @@ void Window::linkGames(int state) {
 	if (Link::Mgba::TakeStopRequest() && m_controller) {
 		m_linkPausedByLoss = false;
 		m_controller->stop();
-		linkShowMessage(Link::Mgba::Tr("stop.done"));
+		linkNote(Link::Note::Pause, Link::Mgba::Tr("stop.done"));
 	}
 	// a screenshot asked for on the 3DS
 	if (Link::Mgba::TakeScreenshotRequest()) {
@@ -1999,60 +2020,8 @@ void Window::setupMenu(QMenuBar* menubar) {
 		m_controller->endVideoLog();
 	}, "tools");
 
-	// mGBA-Link: its own menu (the 3DS connection comes here)
-	m_actions.addMenu(QStringLiteral("3DS Link"), "link");
-	if (m_playerId == 0) {
-		m_actions.addAction(Link::Mgba::Tr("menu.connect"), "linkConnect", [this]() { linkConnect(); }, "link");
-		Action* linkDisconnect = m_actions.addAction(Link::Mgba::Tr("menu.disconnect"), "linkDisconnect", [this]() {
-			if (Link::Mgba::State() != 0) {
-				Link::Mgba::Disconnect();
-				linkShowMessage(Link::Mgba::Tr("connect.disconnected"));
-			}
-		}, "link");
-		linkDisconnect->setEnabled(false);
-		m_actions.addSeparator("link");
-		Action* autoconnect = m_actions.addBooleanAction(Link::Mgba::Tr("menu.autoconnect"), "linkAutoconnect", [this](bool on) {
-			m_config->setQtOption("autoconnect", on, "link");
-		}, "link");
-		{
-			const QVariant v = m_config->getQtOption("autoconnect", "link");
-			autoconnect->setActive(v.isNull() || v.toBool());
-		}
-		Action* find = m_actions.addBooleanAction(Link::Mgba::Tr("menu.find3ds"), "linkFind3ds", [this](bool on) {
-			Link::Mgba::SetFind(on);
-			m_config->setQtOption("find3ds", on, "link");
-		}, "link");
-		find->setActive(m_config->getQtOption("find3ds", "link").toBool());
-		m_actions.addMenu(Link::Mgba::Tr("menu.video"), "linkVideo", "link");
-		const bool h264 = m_config->getQtOption("h264", "link").isNull() || m_config->getQtOption("h264", "link").toBool();
-		m_actions.addAction(Link::Mgba::Tr("menu.video.h264"), "linkVideoH264", [this]() {
-			Link::Mgba::SetH264(true);
-			m_config->setQtOption("h264", true, "link");
-			if (Action* other = m_actions.getAction("linkVideoTiles")) {
-				other->setActive(false);
-			}
-		}, "linkVideo");
-		m_actions.addAction(Link::Mgba::Tr("menu.video.tiles"), "linkVideoTiles", [this]() {
-			Link::Mgba::SetH264(false);
-			m_config->setQtOption("h264", false, "link");
-			if (Action* other = m_actions.getAction("linkVideoH264")) {
-				other->setActive(false);
-			}
-		}, "linkVideo");
-		// (looked up again: adding actions may move them)
-		Action* videoH264 = m_actions.getAction("linkVideoH264");
-		Action* videoTiles = m_actions.getAction("linkVideoTiles");
-		videoH264->setExclusive();
-		videoTiles->setExclusive();
-		videoH264->setActive(h264);
-		videoTiles->setActive(!h264);
-		if (!Link::Mgba::H264Available()) {
-			videoH264->setEnabled(false);
-		}
-		m_actions.addSeparator("link");
-	}
-	m_actions.addAction(LinkTheme::german() ? QString::fromUtf8("Funktionen und Bedienung...") : QStringLiteral("Features and controls..."),
-	                    "linkHelp", [this]() { LinkTheme::showHelp(this); }, "link");
+	// mGBA-Link: its own menu (WindowLink.cpp)
+	linkBuildMenu();
 
 	m_actions.addHiddenAction(tr("Exit fullscreen"), "exitFullScreen", this, &Window::exitFullScreen, "frame", QKeySequence("Esc"));
 
