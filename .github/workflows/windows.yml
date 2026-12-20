@@ -46,6 +46,8 @@ jobs:
         # MSYS2's SDL2 is sdl2-compat: it loads SDL3.dll at run time (not a link-time
         # dependency, so the scan below would not find it)
         [ -f /ucrt64/bin/SDL3.dll ] && cp /ucrt64/bin/SDL3.dll out/
+        # Qt's network (HTTPS for the box art icons) may load OpenSSL at run time too
+        for d in libssl-3-x64.dll libcrypto-3-x64.dll; do [ -f /ucrt64/bin/$d ] && cp /ucrt64/bin/$d out/; done
         # the remaining DLLs from MSYS2
         set +e
         for i in 1 2 3; do
