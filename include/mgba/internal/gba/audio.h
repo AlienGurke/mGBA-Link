@@ -279,6 +279,7 @@ struct GBAAudioHQChannel {
 	uint32_t gamePos;      // the game's own position at the last look
 	bool seen;             // the game had it on at the last look
 	bool stopping;         // the game stopped it: fade out within this frame
+	int fade;              // (as the tail of a replaced note: samples left to fade out)
 };
 
 struct GBAAudioMixer {
@@ -296,6 +297,9 @@ struct GBAAudioMixer {
 	bool active;
 
 	struct GBAAudioHQChannel hq[MP2K_MAX_SOUND_CHANNELS];
+	// a note the game replaced by another on the same channel, faded out over ~3 ms instead of
+	// cut off (no click)
+	struct GBAAudioHQChannel tail[MP2K_MAX_SOUND_CHANNELS];
 
 	// what was mixed in the last frames (for the m4a reverb), [frame][sample][half]
 	float history[GBA_HQ_HISTORY][GBA_HQ_MAX_SEGMENT][2];

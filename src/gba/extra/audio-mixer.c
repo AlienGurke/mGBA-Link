@@ -78,6 +78,7 @@ void GBAAudioMixerCreate(struct GBAAudioMixer* mixer) {
 
 static void _reset(struct GBAAudioMixer* mixer) {
 	memset(mixer->hq, 0, sizeof(mixer->hq));
+	memset(mixer->tail, 0, sizeof(mixer->tail));
 	memset(mixer->history, 0, sizeof(mixer->history));
 	memset(mixer->historyLength, 0, sizeof(mixer->historyLength));
 	mixer->frame = 0;
@@ -235,6 +236,10 @@ static bool _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 			}
 		}
 		if (fresh) {
+			if (ch->playing && !ch->stopping && ch->volA + ch->volB > 0.004f) {
+				mixer->tail[i] = *ch;
+				mixer->tail[i].fade = 1;   // (the length is set when rendering)
+			}
 			uint16_t waveStatus = header[2] | (header[3] << 8);
 			const uint8_t* data = _host(gba, wave + 16, size);
 			if (!data || size == 0) {
@@ -317,6 +322,43 @@ static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int per
 	const uint8_t* info = _host(gba, mixer->contextAddress, HQ_SI_CHANNELS + HQ_SC_SIZE * MP2K_MAX_SOUND_CHANNELS);
 	int32_t pcmFreq = info ? (int32_t) _u32(info + HQ_SI_PCM_FREQ) : 13379;
 	int i;
+	// replaced notes: on at their speed, fading out within ~3 ms
+	for (i = 0; i < MP2K_MAX_SOUND_CHANNELS; ++i) {
+		struct GBAAudioHQChannel* t = &mixer->tail[i];
+		if (!t->fade) {
+			continue;
+		}
+		int fadeLength = (int) (outRate * 0.003);
+		if (fadeLength < 8) {
+			fadeLength = 8;
+		}
+		if (fadeLength > length) {
+			fadeLength = length;
+		}
+		double step = t->rate / outRate;
+		double pos = t->pos;
+		int n;
+		for (n = 0; n < fadeLength; ++n) {
+			int32_t index = (int32_t) pos;
+			if (!t->loop && (uint32_t) index >= t->size) {
+				break;
+			}
+			float tt = (float) (pos - index);
+			float p0 = _sample(t, index - 1);
+			float p1 = _sample(t, index);
+			float p2 = _sample(t, index + 1);
+			float p3 = _sample(t, index + 2);
+			float v = p1 + 0.5f * tt * (p2 - p0 + tt * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + tt * (3.f * (p1 - p2) + p3 - p0)));
+			float g = 1.f - (float) n / fadeLength;
+			out[n][0] += v * t->volA * g;
+			out[n][1] += v * t->volB * g;
+			pos += step;
+			if (t->loop && pos >= t->size) {
+				pos = t->loopStart + fmod(pos - t->loopStart, (double) (t->size - t->loopStart));
+			}
+		}
+		t->fade = 0;
+	}
 	for (i = 0; i < MP2K_MAX_SOUND_CHANNELS; ++i) {
 		struct GBAAudioHQChannel* ch = &mixer->hq[i];
 		if (!ch->playing) {
