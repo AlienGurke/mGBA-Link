@@ -677,7 +677,7 @@ QString Window::linkStatusText() const {
 // a save that is already in the new folder with other content is never overwritten (both
 // stay, and it says so)
 void Window::linkChooseRomFolder() {
-	if (m_controller) {
+	if (m_controller || Link::Mgba::Preparing() || Link::Mgba::LaunchWaiting()) {
 		QMessageBox::information(this, Link::Tr("menu.folder.choose"), Link::Tr("romdir.running"));
 		return;
 	}
@@ -703,6 +703,11 @@ void Window::linkChooseRomFolder() {
 	}
 	QDir().mkpath(dir);
 	QStringList kept;
+	// no ROM copy from the 3DS meanwhile (it would write into the folder being moved)
+	if (!Link::Session::Get().LockRomCopies()) {
+		QMessageBox::information(this, Link::Tr("menu.folder.choose"), Link::Tr("romdir.running"));
+		return;
+	}
 	if (move) {
 		auto sameContent = [](const QString& a, const QString& b) {
 			QFile fa(a), fb(b);
@@ -718,16 +723,20 @@ void Window::linkChooseRomFolder() {
 		};
 		for (const QString& name : files) {
 			const QString from = oldDir + "/" + name, to = dir + "/" + name;
+			if (name.endsWith(".part")) {
+				kept.append(name);   // (a copy that did not finish: not moved)
+				continue;
+			}
 			if (QFile::exists(to)) {
-				if (sameContent(from, to)) {
-					QFile::remove(from);
-				} else {
+				if (!sameContent(from, to) || !QFile::remove(from)) {
 					kept.append(name);   // both stay
 				}
 				continue;
 			}
 			if (QFile::copy(from, to) && sameContent(from, to)) {
-				QFile::remove(from);
+				if (!QFile::remove(from)) {
+					kept.append(name);   // (in use: it is in both folders now)
+				}
 			} else {
 				QFile::remove(to);
 				kept.append(name);
@@ -735,6 +744,7 @@ void Window::linkChooseRomFolder() {
 		}
 	}
 	Link::Session::SetRomCacheDir(dir.toStdString());
+	Link::Session::Get().UnlockRomCopies();
 	m_config->setQtOption("romDir", dir, "link");
 	Link::Session::Log("roms: folder now " + dir.toStdString() + (move ? " (moved, kept in the old one: " + std::to_string(kept.size()) + ")" : ""));
 	if (!kept.isEmpty()) {

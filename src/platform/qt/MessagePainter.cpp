@@ -38,6 +38,8 @@ void MessagePainter::resize(const QSize& size, qreal scaleFactor) {
 	double drawW = size.width();
 	double drawH = size.height();
 	double area = pow(drawW * drawW * drawW * drawH * drawH, 0.185);
+	// (mGBA-Link: under the lock - paint() reads the font and size on the drawing thread)
+	QMutexLocker locker(&m_mutex);
 	m_scaleFactor = scaleFactor;
 	m_world.reset();
 	m_world.scale(area / 170., area / 170.);
@@ -50,10 +52,8 @@ void MessagePainter::resize(const QSize& size, qreal scaleFactor) {
 	QFontMetrics metrics(m_frameFont);
 	m_framePoint = QPoint(drawW / m_world.m11() - metrics.height() * 0.1, metrics.height() * 0.75);
 
-	m_mutex.lock();
 	redraw();
 	redrawStatus();
-	m_mutex.unlock();
 }
 
 void MessagePainter::redraw() {

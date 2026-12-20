@@ -16,6 +16,8 @@ void GBAAudioMixerCreate(struct GBAAudioMixer* mixer);
 
 // mGBA-Link: HQ sound on/off (for all games; takes effect within a frame)
 void GBAAudioMixerSetHQ(bool enabled);
+// after loading a state: the notes are picked up where the game is
+void GBAAudioMixerResync(struct GBAAudioMixer* mixer);
 bool GBAAudioMixerHQ(void);
 
 CXX_GUARD_END

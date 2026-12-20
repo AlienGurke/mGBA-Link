@@ -61,6 +61,9 @@ public:
     // 3DS; if not, its saves stay on the PC (false)
     bool CheckStartSave(const std::string& game, const std::vector<uint8_t>& data);
     bool Preparing() const { return preparing.load(); }
+    // while true no ROM copy can start (the ROM folder is being moved); false: one is busy
+    bool LockRomCopies() { return copyMutex.try_lock(); }
+    void UnlockRomCopies() { copyMutex.unlock(); }
 
     // mGBA-Link: a save as the 3DS keeps it <-> as the PC file holds it (EEPROM byte order,
     // mGBA's clock data). Everything the session compares, backs up and sends is the 3DS's form.

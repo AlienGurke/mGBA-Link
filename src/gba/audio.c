@@ -4,6 +4,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include <mgba/internal/gba/audio.h>
+#include <mgba/internal/gba/extra/audio-mixer.h>
 
 #include <math.h>
 
@@ -53,6 +54,11 @@ void GBAAudioInit(struct GBAAudio* audio, size_t samples) {
 	blip_set_rates(audio->psg.right, GBA_ARM7TDMI_FREQUENCY, 96000);
 
 	audio->externalMixing = false;
+	if (audio->mixer) {
+		// (mGBA-Link: after a reset the engine is set up anew - HQ sound starts over with it)
+		audio->mixer->contextAddress = 0;
+		audio->mixer->fifoMp2k[0] = audio->mixer->fifoMp2k[1] = false;
+	}
 	audio->forceDisableChA = false;
 	audio->forceDisableChB = false;
 	audio->masterVolume = GBA_AUDIO_VOLUME_MAX;
@@ -136,6 +142,9 @@ void GBAAudioScheduleFifoDma(struct GBAAudio* audio, int number, struct GBADMA* 
 	if (audio->mixer) {
 		uint32_t source = info->source;
 		uint32_t offsets[] = { 0x350, 0x980 };
+		// (mGBA-Link: per FIFO whether it plays the MP2K engine's buffer - only those get HQ sound;
+		// a FIFO with something else, e.g. a voice, keeps its own samples)
+		int fifo = info->dest == (BASE_IO | REG_FIFO_A_LO) ? 0 : 1;
 		size_t i;
 		for (i = 0; i < sizeof(offsets) / sizeof(*offsets); ++i) {
 			if (source < BASE_WORKING_RAM + offsets[i]) {
@@ -147,15 +156,19 @@ void GBAAudioScheduleFifoDma(struct GBAAudio* audio, int number, struct GBADMA* 
 			uint32_t value = GBALoad32(audio->p->cpu, source - offsets[i], NULL);
 			if (value - MP2K_MAGIC <= MP2K_LOCK_MAX) {
 				// (mGBA-Link: which half of the engine's buffer this FIFO plays)
-				audio->mixer->fifoHalf[info->dest == (BASE_IO | REG_FIFO_A_LO) ? 0 : 1] = (int) i;
+				audio->mixer->fifoHalf[fifo] = (int) i;
+				audio->mixer->fifoMp2k[fifo] = true;
 				audio->mixer->engage(audio->mixer, source - offsets[i]);
 				break;
 			}
 		}
 		if (i == sizeof(offsets) / sizeof(*offsets)) {
-			audio->externalMixing = false;
-			// (mGBA-Link: not the MP2K engine's buffer - no HQ sound until it is again)
-			audio->mixer->contextAddress = 0;
+			audio->mixer->fifoMp2k[fifo] = false;
+			if (!audio->mixer->fifoMp2k[fifo ^ 1]) {
+				// (mGBA-Link: neither plays the engine's buffer - no HQ sound until one does)
+				audio->externalMixing = false;
+				audio->mixer->contextAddress = 0;
+			}
 		}
 	}
 }
@@ -407,25 +420,26 @@ void GBAAudioSample(struct GBAAudio* audio, int32_t timestamp) {
 		if (audio->mixer) {
 			audio->mixer->step(audio->mixer);
 		}
-		if (!audio->externalMixing) {
-			if (!audio->forceDisableChA) {
-				if (audio->chALeft) {
-					sampleLeft += (audio->chA.samples[sample] << 2) >> !audio->volumeChA;
-				}
-
-				if (audio->chARight) {
-					sampleRight += (audio->chA.samples[sample] << 2) >> !audio->volumeChA;
-				}
+		// (mGBA-Link: a FIFO that plays the MP2K engine's buffer is replaced by HQ sound below)
+		bool hqA = audio->externalMixing && audio->mixer && audio->mixer->fifoMp2k[0];
+		bool hqB = audio->externalMixing && audio->mixer && audio->mixer->fifoMp2k[1];
+		if (!audio->forceDisableChA && !hqA) {
+			if (audio->chALeft) {
+				sampleLeft += (audio->chA.samples[sample] << 2) >> !audio->volumeChA;
 			}
 
-			if (!audio->forceDisableChB) {
-				if (audio->chBLeft) {
-					sampleLeft += (audio->chB.samples[sample] << 2) >> !audio->volumeChB;
-				}
+			if (audio->chARight) {
+				sampleRight += (audio->chA.samples[sample] << 2) >> !audio->volumeChA;
+			}
+		}
 
-				if (audio->chBRight) {
-					sampleRight += (audio->chB.samples[sample] << 2) >> !audio->volumeChB;
-				}
+		if (!audio->forceDisableChB && !hqB) {
+			if (audio->chBLeft) {
+				sampleLeft += (audio->chB.samples[sample] << 2) >> !audio->volumeChB;
+			}
+
+			if (audio->chBRight) {
+				sampleRight += (audio->chB.samples[sample] << 2) >> !audio->volumeChB;
 			}
 		}
 
@@ -439,11 +453,11 @@ void GBAAudioSample(struct GBAAudio* audio, int32_t timestamp) {
 			float left = 0, right = 0;
 			float a = (mixer->fifoHalf[0] ? mixer->outB : mixer->outA) * (audio->volumeChA ? 4.f : 2.f);
 			float b = (mixer->fifoHalf[1] ? mixer->outB : mixer->outA) * (audio->volumeChB ? 4.f : 2.f);
-			if (!audio->forceDisableChA) {
+			if (!audio->forceDisableChA && mixer->fifoMp2k[0]) {
 				left += audio->chALeft ? a : 0;
 				right += audio->chARight ? a : 0;
 			}
-			if (!audio->forceDisableChB) {
+			if (!audio->forceDisableChB && mixer->fifoMp2k[1]) {
 				left += audio->chBLeft ? b : 0;
 				right += audio->chBRight ? b : 0;
 			}
@@ -568,6 +582,10 @@ void GBAAudioSerialize(const struct GBAAudio* audio, struct GBASerializedState* 
 }
 
 void GBAAudioDeserialize(struct GBAAudio* audio, const struct GBASerializedState* state) {
+	if (audio->mixer) {
+		// (mGBA-Link HQ sound: the notes as the loaded state has them - not from their start)
+		GBAAudioMixerResync(audio->mixer);
+	}
 	GBAudioPSGDeserialize(&audio->psg, &state->audio.psg, &state->audio.flags);
 
 	uint16_t reg;

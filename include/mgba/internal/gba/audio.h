@@ -265,6 +265,7 @@ struct GBAMP2kTrack {
 // See src/gba/extra/audio-mixer.c.
 #define GBA_HQ_MAX_SEGMENT 4608
 #define GBA_HQ_HISTORY 16
+#define GBA_HQ_RING 16384
 
 struct GBAAudioHQChannel {
 	bool playing;
@@ -293,6 +294,7 @@ struct GBAAudioMixer {
 	void (*step)(struct GBAAudioMixer* mixer);
 
 	int fifoHalf[2];       // which half of the m4a buffer FIFO A/B plays (0 first, 1 second)
+	bool fifoMp2k[2];      // FIFO A/B plays the engine's buffer (else its own samples stay)
 	bool unsupported;      // the game uses something we can't mix: its own sound from now on
 	bool active;
 
@@ -306,7 +308,10 @@ struct GBAAudioMixer {
 	int historyLength[GBA_HQ_HISTORY];
 	int frame;
 	double segmentFraction;
-	int segmentRead;
+	// what was mixed, waiting to be played sample by sample (step): a ring, so that nothing is
+	// dropped or played twice when the frame and the sample grid don't line up
+	float out[GBA_HQ_RING][2];
+	uint32_t outWrite, outRead;
 
 	float outA, outB;      // this sample (in units of the game's 8-bit buffer)
 };

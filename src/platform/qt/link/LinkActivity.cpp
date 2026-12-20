@@ -580,8 +580,9 @@ static bool HttpsGet(const std::wstring& host, const std::wstring& path, QByteAr
 void FetchIcon(u64 tid, const std::string& romBase)
 {
 #ifdef _WIN32
-    static std::mutex lock;
-    static std::set<u64> tried;
+    // (never destroyed: a download thread may still use them while the program ends)
+    static std::mutex& lock = *new std::mutex;
+    static std::set<u64>& tried = *new std::set<u64>;
     if (tid == 0 || romBase.empty()) return;
     {
         std::lock_guard<std::mutex> l(lock);
@@ -598,7 +599,7 @@ void FetchIcon(u64 tid, const std::string& romBase)
         if (QString("&*/:`<>?\\|\"").contains(ch)) ch = '_';
     const QString urlPath = "/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/" +
                             QString::fromUtf8(QUrl::toPercentEncoding(name + ".png"));
-    std::thread([tid, key, dir, path, urlPath]() {
+    std::thread([tid, key, dir, path, urlPath, &lock = lock, &tried = tried]() {
         QByteArray data;
         std::string err;
         QImage img;

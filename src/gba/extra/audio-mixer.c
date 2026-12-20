@@ -83,9 +83,14 @@ static void _reset(struct GBAAudioMixer* mixer) {
 	memset(mixer->historyLength, 0, sizeof(mixer->historyLength));
 	mixer->frame = 0;
 	mixer->segmentFraction = 0;
-	mixer->segmentRead = 0;
+	mixer->outWrite = 0;
+	mixer->outRead = 0;
 	mixer->outA = 0;
 	mixer->outB = 0;
+}
+
+void GBAAudioMixerResync(struct GBAAudioMixer* mixer) {
+	_reset(mixer);
 }
 
 static void _mp2kInit(void* cpu, struct mCPUComponent* component) {
@@ -97,6 +102,8 @@ static void _mp2kInit(void* cpu, struct mCPUComponent* component) {
 	mixer->contextAddress = 0;
 	mixer->fifoHalf[0] = 0;
 	mixer->fifoHalf[1] = 1;
+	mixer->fifoMp2k[0] = false;
+	mixer->fifoMp2k[1] = false;
 	mixer->unsupported = false;
 	mixer->active = false;
 	_reset(mixer);
@@ -168,24 +175,26 @@ static void _unsupported(struct GBAAudioMixer* mixer, const char* why, uint32_t 
 }
 
 // looks at the engine's channels (once a frame, after the game's sound code ran)
-static bool _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
+// 1: looked; 0: the game is just in its sound code (the last state again); -1: the engine is
+// stopped or not set up (m4aSoundVSyncOff, after a reset) or something unknown
+static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 	struct GBA* gba = mixer->p->p;
 	const uint8_t* info = _host(gba, mixer->contextAddress, HQ_SI_CHANNELS + HQ_SC_SIZE * MP2K_MAX_SOUND_CHANNELS);
 	if (!info) {
 		_unsupported(mixer, "sound info not in memory", mixer->contextAddress);
-		return false;
+		return -1;
 	}
 	uint32_t magic = _u32(info + HQ_SI_MAGIC);
 	if (magic != MP2K_MAGIC) {
-		// the game is just in its sound code (or it stopped the engine): the last state again
-		return magic - MP2K_MAGIC <= 8;
+		// in its sound code right now: the last state again; anything else: stopped
+		return magic - MP2K_MAGIC <= 8 ? 0 : -1;
 	}
 	int32_t pcmFreq = (int32_t) _u32(info + HQ_SI_PCM_FREQ);
 	int32_t perVblank = (int32_t) _u32(info + HQ_SI_SAMPLES_PER_VBLANK);
 	int maxChans = info[HQ_SI_MAX_CHANS];
 	if (pcmFreq < 4000 || pcmFreq > 50000 || perVblank < 50 || perVblank > 1000 || maxChans > MP2K_MAX_SOUND_CHANNELS) {
 		_unsupported(mixer, "unknown engine settings", (uint32_t) pcmFreq);
-		return false;
+		return -1;
 	}
 	*reverb = info[HQ_SI_REVERB];
 	*period = info[HQ_SI_DMA_PERIOD];
@@ -207,7 +216,7 @@ static bool _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 		uint8_t type = sc[HQ_SC_TYPE];
 		if (type & ~HQ_TYPE_FIXED) {
 			_unsupported(mixer, "instrument type", type);
-			return false;
+			return -1;
 		}
 		uint32_t wave = _u32(sc + HQ_SC_WAVE);
 		uint32_t current = _u32(sc + HQ_SC_CURRENT);
@@ -217,7 +226,7 @@ static bool _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 		const uint8_t* header = _host(gba, wave, 16);
 		if (!header) {
 			_unsupported(mixer, "wave header not in memory", wave);
-			return false;
+			return -1;
 		}
 		uint32_t size = _u32(header + 12);
 		uint32_t gamePos = current - (wave + 16);
@@ -244,7 +253,7 @@ static bool _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 			const uint8_t* data = _host(gba, wave + 16, size);
 			if (!data || size == 0) {
 				_unsupported(mixer, "wave data not in memory", wave);
-				return false;
+				return -1;
 			}
 			ch->wave = wave;
 			ch->data = (const int8_t*) data;
@@ -270,7 +279,7 @@ static bool _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 		ch->gamePos = gamePos;
 		ch->seen = true;
 	}
-	return true;
+	return 1;
 }
 
 static inline float _sample(const struct GBAAudioHQChannel* ch, int32_t index) {
@@ -426,24 +435,45 @@ static void _mp2kVblank(struct GBAAudioMixer* mixer) {
 		}
 		return;
 	}
-	// the samples up to now still from the last frame's mix
+	// the samples up to now still from what was mixed so far
 	GBAAudioSample(audio, mTimingCurrentTime(&audio->p->timing));
 
 	int reverb = 0, period = 0;
-	if (!_update(mixer, &reverb, &period)) {
-		if (mixer->unsupported) {
-			return;
+	if (_update(mixer, &reverb, &period) < 0) {
+		// the engine stopped (or is gone): silent like the stopped DMA - the game's own (silent)
+		// FIFOs until it runs again
+		if (mixer->active) {
+			mixer->active = false;
+			audio->externalMixing = false;
+			_reset(mixer);
 		}
+		return;
 	}
-	// one frame of output at the current sample rate
+	// one frame of output at the current sample rate, topped up so about 48 samples wait in
+	// the ring when the next frame starts (played sample by sample: nothing dropped or doubled)
 	double length = (double) VIDEO_TOTAL_LENGTH / audio->sampleInterval + mixer->segmentFraction;
 	int whole = (int) length;
 	mixer->segmentFraction = length - whole;
+	int waiting = (int) (mixer->outWrite - mixer->outRead);
+	whole += (48 - waiting) / 4;
+	if (whole < 0) {
+		whole = 0;
+	}
 	if (whole > GBA_HQ_MAX_SEGMENT) {
 		whole = GBA_HQ_MAX_SEGMENT;
 	}
+	if (waiting + whole >= GBA_HQ_RING) {
+		whole = GBA_HQ_RING - 1 - waiting;
+	}
 	_render(mixer, whole, reverb, period);
-	mixer->segmentRead = 0;
+	const float (*seg)[2] = (const float (*)[2]) mixer->history[mixer->frame];
+	int n;
+	for (n = 0; n < whole; ++n) {
+		uint32_t w = (mixer->outWrite + n) & (GBA_HQ_RING - 1);
+		mixer->out[w][0] = seg[n][0];
+		mixer->out[w][1] = seg[n][1];
+	}
+	mixer->outWrite += whole;
 	mixer->active = true;
 	audio->externalMixing = true;
 }
@@ -452,11 +482,11 @@ static void _mp2kStep(struct GBAAudioMixer* mixer) {
 	if (!mixer->active) {
 		return;
 	}
-	int length = mixer->historyLength[mixer->frame];
-	if (mixer->segmentRead < length) {
-		mixer->outA = mixer->history[mixer->frame][mixer->segmentRead][0];
-		mixer->outB = mixer->history[mixer->frame][mixer->segmentRead][1];
-		++mixer->segmentRead;
+	if (mixer->outRead != mixer->outWrite) {
+		uint32_t r = mixer->outRead & (GBA_HQ_RING - 1);
+		mixer->outA = mixer->out[r][0];
+		mixer->outB = mixer->out[r][1];
+		++mixer->outRead;
 	}
-	// (past the end - at most a sample at the frame's edge - the last value again)
+	// (empty - only if the emulation ran far ahead of the frames: the last value again)
 }
