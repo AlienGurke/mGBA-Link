@@ -77,6 +77,7 @@ CoreController::CoreController(mCore* core, QObject* parent)
 		}
 
 		controller->updateFastForward();
+		controller->linkPlayGame();
 
 		// mGBA-Link: a game started from the 3DS must run with the save fetched from there
 		if (!controller->m_linkGame.isEmpty() && context->core->platform(context->core) == mPLATFORM_GBA) {
@@ -141,6 +142,9 @@ CoreController::CoreController(mCore* core, QObject* parent)
 		// told about it), goes to the 3DS too. Only if it wrote since: an unchanged save, a blank
 		// one or a save state's is never sent from here
 		controller->linkSaveNow(true);
+		if (controller->m_linkPort) {
+			Link::Mgba::PlayGameEnded();   // its play time ends here
+		}
 
 		if (controller->m_autosave) {
 			mCoreSaveState(context->core, 0, controller->m_saveStateFlags);
@@ -858,6 +862,7 @@ void CoreController::replaceGame(const QString& path) {
 		mCoreLoadFile(m_threadContext.core, fname.toUtf8().constData());
 	}
 	updateROMInfo();
+	linkPlayGame();
 }
 
 void CoreController::yankPak() {
@@ -1224,6 +1229,22 @@ void CoreController::linkSaveNow(bool onlyIfWritten) {
 	free(data);
 }
 
+// mGBA-Link: the GBA game loaded now, for its play time (emulation thread, or interrupted)
+void CoreController::linkPlayGame() {
+	if (!m_linkPort) {
+		return;
+	}
+#ifdef M_CORE_GBA
+	if (platform() == mPLATFORM_GBA) {
+		const GBA* gba = static_cast<const GBA*>(m_threadContext.core->board);
+		Link::Mgba::PlayGameStarted(gba->memory.rom, gba->memory.rom ? gba->memory.romSize : 0,
+		                            m_threadContext.core->dirs.baseName);
+		return;
+	}
+#endif
+	Link::Mgba::PlayGameEnded();   // no GBA game: nothing counted
+}
+
 int CoreController::updateAutofire() {
 	int active = 0;
 	for (int k = 0; k < 32; ++k) {
@@ -1253,6 +1274,11 @@ void CoreController::finishFrame() {
 			Link::Mgba::Frame(reinterpret_cast<const uint32_t*>(m_activeBuffer.constData()), width, height,
 			                  width, m_frameCounter, m_fastForward || m_fastForwardForced);
 		}
+	}
+
+	// mGBA-Link: the game runs (its play time; nothing called while it is paused)
+	if (m_linkPort) {
+		Link::Mgba::PlayFrame();
 	}
 
 	{

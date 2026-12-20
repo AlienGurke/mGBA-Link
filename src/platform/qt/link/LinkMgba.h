@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 
@@ -86,5 +87,25 @@ bool MenuPause();          // its menu is open and its setting says: pause meanw
 bool LidClosed();          // closed (awake)
 void SetStatusText(const QString& text);   // the line on the 3DS (in the background)
 QString Tr3DS(const char* key);            // a text in the 3DS's language
+
+// --- play time on this PC (Dashboard-Link): %APPDATA%\3DS-Link\activity\pc-<id>\mgba.bin ---
+// CoreController (emulation thread, never waits): a GBA game was loaded (`rom`: its ROM from
+// byte 0, `baseName`: file name without folder and extension), after each of its frames, and
+// when it ends. Only for the window that has the link (player 1).
+void PlayGameStarted(const void* rom, size_t romSize, const char* baseName);
+void PlayFrame();
+void PlayGameEnded();
+// menu "Record play time on this PC (for Dashboard-Link)" (on by default; set it at start from
+// the saved setting)
+void SetPlayTimeEnabled(bool on);
+bool PlayTimeEnabled();
+// menu "Send play time to the 3DS" (on by default; set it at start from the saved setting)
+void SetPlayTimeSend(bool on);
+bool PlayTimeSend();
+// menu "Open dashboard": writes dashboard.html with all play time inside and opens it in the
+// browser; "" when it worked, else the error text to show
+QString OpenDashboard();
+// menu "Open folder > Play time": the "activity" folder (%APPDATA%\3DS-Link\activity)
+QString PlayTimeFolder();
 
 }
