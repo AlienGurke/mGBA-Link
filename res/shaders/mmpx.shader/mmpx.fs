@@ -29,7 +29,9 @@ vec3 src(float x, float y) {
 	return texture2D(tex, (c + 0.5) / size).rgb;
 }
 
-float luma(vec3 c) { return c.r + c.g + c.b; }
+// (in whole 0-255 steps: equal sums must compare equal - in fractions of 255 they could differ
+// by a rounding step and flip a rule)
+float luma(vec3 c) { return dot(floor(c * 255.0 + 0.5), vec3(1.0)); }
 bool any3(vec3 b, vec3 a0, vec3 a1, vec3 a2) { return b == a0 || b == a1 || b == a2; }
 bool all2(vec3 b, vec3 a0, vec3 a1) { return b == a0 && b == a1; }
 bool all3(vec3 b, vec3 a0, vec3 a1, vec3 a2) { return b == a0 && b == a1 && b == a2; }

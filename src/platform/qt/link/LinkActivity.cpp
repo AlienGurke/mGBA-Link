@@ -11,16 +11,14 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QImage>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
+#include <QUrl>
 #include <QPainter>
-#include <QSet>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
@@ -30,6 +28,11 @@
 #include <QSysInfo>
 #include <QTextStream>
 #include <QUrl>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <winhttp.h>
+#endif
 
 #include "LinkActivitySync.h"
 #include "LinkClient.h"
@@ -533,32 +536,77 @@ void Set3dsLogs(uint64_t titleId, int v)
 // The game's box art as its icon for Dashboard-Link (icons/<title id>.rgba: 48x48 RGBA, 9216
 // bytes - the dashboard reads it like the icons of the other emulators). The same picture as in
 // Advance Menu: libretro-thumbnails, by the No-Intro name (the ROM's file name). Once per game
-// (not again if it is there; a failed download is tried again next start). Main thread.
+// (not again if it is there; a failed download is tried again next start). Downloaded with
+// Windows' own HTTPS (WinHTTP) in a thread of its own - Qt's would need OpenSSL DLLs of a
+// matching version ("TLS initialization failed").
+#ifdef _WIN32
+static bool HttpsGet(const std::wstring& host, const std::wstring& path, QByteArray& out, std::string& err)
+{
+    HINTERNET s = WinHttpOpen(L"mGBA-Link", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) s = WinHttpOpen(L"mGBA-Link", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) { err = "WinHttpOpen"; return false; }
+    WinHttpSetTimeouts(s, 10000, 10000, 15000, 15000);
+    bool ok = false;
+    HINTERNET c = WinHttpConnect(s, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (r && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr))
+    {
+        DWORD status = 0, len = sizeof(status);
+        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len, WINHTTP_NO_HEADER_INDEX);
+        if (status == 200)
+        {
+            DWORD avail = 0;
+            ok = true;
+            while (WinHttpQueryDataAvailable(r, &avail) && avail)
+            {
+                std::string buf(avail, '\0');
+                DWORD got = 0;
+                if (!WinHttpReadData(r, buf.data(), avail, &got)) { ok = false; break; }
+                out.append(buf.data(), (int)got);
+                if (out.size() > 8 * 1024 * 1024) { ok = false; break; }
+            }
+            if (!ok) err = "reading failed";
+        }
+        else err = "HTTP " + std::to_string(status);
+    }
+    else err = "request failed (" + std::to_string(GetLastError()) + ")";
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    WinHttpCloseHandle(s);
+    return ok;
+}
+#endif
+
 void FetchIcon(u64 tid, const std::string& romBase)
 {
-    static QSet<u64> tried;
-    if (tid == 0 || romBase.empty() || tried.contains(tid)) return;
+#ifdef _WIN32
+    static std::mutex lock;
+    static std::set<u64> tried;
+    if (tid == 0 || romBase.empty()) return;
+    {
+        std::lock_guard<std::mutex> l(lock);
+        if (tried.count(tid)) return;
+        tried.insert(tid);
+    }
     const QString key = QString("%1").arg(tid, 16, 16, QLatin1Char('0')).toUpper();
     const QString dir = OwnDir() + "/icons";
     const QString path = dir + "/" + key + ".rgba";
     if (QFile::exists(path)) return;
-    tried.insert(tid);
     // libretro: &*/:`<>?\|" become _ in file names
     QString name = QString::fromStdString(romBase);
-    for (QChar& c : name)
-        if (QString("&*/:`<>?\\|\"").contains(c)) c = '_';
-    const QUrl url("https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/" +
-                   QString::fromUtf8(QUrl::toPercentEncoding(name + ".png")));
-    static QNetworkAccessManager* net = nullptr;
-    if (!net) net = new QNetworkAccessManager(QCoreApplication::instance());
-    QNetworkReply* reply = net->get(QNetworkRequest(url));
-    QObject::connect(reply, &QNetworkReply::finished, reply, [reply, dir, path, key]() {
-        reply->deleteLater();
+    for (QChar& ch : name)
+        if (QString("&*/:`<>?\\|\"").contains(ch)) ch = '_';
+    const QString urlPath = "/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/" +
+                            QString::fromUtf8(QUrl::toPercentEncoding(name + ".png"));
+    std::thread([tid, key, dir, path, urlPath]() {
+        QByteArray data;
+        std::string err;
         QImage img;
-        if (reply->error() != QNetworkReply::NoError || !img.loadFromData(reply->readAll()) || img.isNull())
+        if (!HttpsGet(L"raw.githubusercontent.com", urlPath.toStdWString(), data, err) || !img.loadFromData(data) || img.isNull())
         {
-            Link::Session::Log("play time: no box art for " + key.toStdString() + " (" + reply->errorString().toStdString() + ")");
-            tried.remove(key.toULongLong(nullptr, 16));
+            Link::Session::Log("play time: no box art for " + key.toStdString() + " (" + (err.empty() ? "not a picture" : err) + ")");
+            std::lock_guard<std::mutex> l(lock);
+            tried.erase(tid);
             return;
         }
         // fitted into 48x48, in the middle, the rest transparent
@@ -570,13 +618,20 @@ void FetchIcon(u64 tid, const std::string& romBase)
             p.drawImage((48 - fit.width()) / 2, (48 - fit.height()) / 2, fit);
         }
         QDir().mkpath(dir);
-        QFile f(path);
+        QFile f(path + ".part");
         if (f.open(QIODevice::WriteOnly))
         {
             for (int y = 0; y < 48; y++) f.write(reinterpret_cast<const char*>(icon.constScanLine(y)), 48 * 4);
+            f.close();
+            QFile::remove(path);
+            QFile::rename(path + ".part", path);
             Link::Session::Log("play time: box art saved as the icon of " + key.toStdString());
         }
-    });
+    }).detach();
+#else
+    (void)tid;
+    (void)romBase;
+#endif
 }
 
 void GameStarted(const uint8_t* header, size_t len, const char* baseName)
@@ -603,7 +658,7 @@ void GameStarted(const uint8_t* header, size_t len, const char* baseName)
     if (tid) EnsureThread();
     Wake();
     if (tid && enabled && !base.empty())
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [tid, base]() { FetchIcon(tid, base); }, Qt::QueuedConnection);
+        FetchIcon(tid, base);
 }
 
 void FrameDone()

@@ -26,7 +26,10 @@ std::atomic<bool> enabled{true};
 struct State
 {
     bool running = false;
-    bool filling = false;   // just (re)started: no waiting until the buffer is half full
+    bool filling = false;   // just (re)started: no waiting until the buffer is at its target
+    double integral = 0;    // the lasting part of the speed correction (the sound card's clock)
+    double targetShare = 0.45;   // how full the buffer is kept (more after a dropout)
+    Clock::time_point quietSince{};
     Clock::time_point next;
     double avgFill = 0;
 };
@@ -39,6 +42,7 @@ struct Stats
     double lateMax = 0;          // ms
     double fillSum = 0, minFillShare = 2, adjustSum = 0;
     uint32_t buffer = 0;
+    double targetShare = 0;
 };
 std::mutex statsLock;
 Stats stats;
@@ -118,8 +122,25 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
         st.running = false;
         return;
     }
-    const double target = buffer * 0.5;
     const auto now = Clock::now();
+    // the target: 45 % of the buffer; after the sound ran dry 6 % more (up to 75 %), and back
+    // by 3 % a minute without one - a PC that sometimes starts a frame late gets more sound
+    // ahead, one that doesn't keeps the delay small
+    if (gaps)
+    {
+        st.targetShare = std::min(0.75, st.targetShare + 0.06);
+        st.quietSince = now;
+    }
+    else if (st.quietSince == Clock::time_point{})
+    {
+        st.quietSince = now;
+    }
+    else if (now - st.quietSince > std::chrono::seconds(60) && st.targetShare > 0.45)
+    {
+        st.targetShare = std::max(0.45, st.targetShare - 0.03);
+        st.quietSince = now;
+    }
+    const double target = buffer * st.targetShare;
     const double frame = 1.0 / fps;
     const auto frameDur = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(frame));
 
@@ -158,8 +179,11 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
         {
             // half full: the frame as long as it should be; fuller: up to 0.5 % longer,
             // emptier: up to 0.5 % shorter
+            // plus a slowly built lasting part, so it really ends up at the target (the sound
+            // card's clock is never exactly the PC's; before, the buffer stayed some % low)
             const double e = std::clamp((st.avgFill - target) / target, -1.0, 1.0);
-            const double adjust = 0.005 * e;
+            st.integral = std::clamp(st.integral + e * 0.00002, -0.003, 0.003);
+            const double adjust = std::clamp(0.005 * e + st.integral, -0.006, 0.006);
             st.next += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(frame * (1.0 + adjust)));
             if (st.next < now - 2 * frameDur) st.next = now;   // fell behind (slow PC): no catching up in a burst
             add.paced = 1;
@@ -182,6 +206,7 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
     stats.late2 += add.late2;
     stats.lateMax = std::max(stats.lateMax, add.lateMax);
     stats.buffer = add.buffer;
+    stats.targetShare = st.targetShare;
 }
 
 std::string TakeStats()
@@ -204,10 +229,10 @@ std::string TakeStats()
         return line;
     }
     snprintf(line, sizeof(line),
-             "sound: ran dry %u times; frame timer %s: buffer %u samples, %.0f %% full on average "
+             "sound: ran dry %u times; frame timer %s: buffer %u samples, target %.0f %%, %.0f %% full on average "
              "(lowest %.0f %%), speed %+.2f %% on average, %u frames at once (too little sound ahead); "
              "frames started over 2 ms late %u (latest %.1f ms)%s",
-             s.gaps, enabled ? "on" : "off", s.buffer, 100.0 * s.fillSum / s.frames,
+             s.gaps, enabled ? "on" : "off", s.buffer, 100.0 * s.targetShare, 100.0 * s.fillSum / s.frames,
              100.0 * std::min(1.0, s.minFillShare), s.paced ? 100.0 * -s.adjustSum / s.paced : 0.0, s.catchUps, s.late2, s.lateMax, hq);
     return line;
 }

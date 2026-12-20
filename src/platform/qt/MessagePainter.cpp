@@ -8,6 +8,7 @@
 #include "GBAApp.h"
 
 #include <QDateTime>
+#include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QtMath>
@@ -92,11 +93,16 @@ void MessagePainter::redrawStatus() {
 		m_statusPixmap = QPixmap();
 		return;
 	}
+	// a line each (battery, WiFi), right-aligned under each other
+	const QStringList lines = m_status.text().split('\n');
+	const QFontMetricsF fm(m_messageFont);
 	const int pad = std::max(4, m_messageFont.pixelSize() / 2);
-	m_status.setTextWidth(-1);
-	m_status.prepare(QTransform(), m_messageFont);
-	const QSizeF text = m_status.size();
-	m_statusBox = QSizeF(text.width() + 2 * pad, text.height() + pad * 1.2);
+	qreal width = 0;
+	for (const QString& line : lines) {
+		width = std::max(width, fm.horizontalAdvance(line));
+	}
+	const qreal lineHeight = fm.lineSpacing();
+	m_statusBox = QSizeF(width + 2 * pad, lineHeight * lines.size() + pad * 1.2);
 	QPixmap pix(qCeil(m_statusBox.width() * m_scaleFactor), qCeil(m_statusBox.height() * m_scaleFactor));
 	pix.setDevicePixelRatio(m_scaleFactor);
 	pix.fill(Qt::transparent);
@@ -107,7 +113,10 @@ void MessagePainter::redrawStatus() {
 	painter.drawRoundedRect(QRectF(QPointF(0, 0), m_statusBox), pad * 0.9, pad * 0.9);
 	painter.setFont(m_messageFont);
 	painter.setPen(m_statusMode.load() >= 2 ? QColor(150, 150, 150, 220) : QColor(225, 225, 225, 235));
-	painter.drawStaticText(QPointF(pad, pad * 0.6), m_status);
+	for (int i = 0; i < lines.size(); ++i) {
+		const qreal y = pad * 0.6 + i * lineHeight;
+		painter.drawText(QRectF(pad, y, width, lineHeight), Qt::AlignRight | Qt::AlignVCenter, lines[i]);
+	}
 	painter.end();
 	m_statusPixmap = pix;
 }

@@ -668,7 +668,8 @@ QString Window::linkStatusText() const {
 		static const char* keys[] = {"status.wifi0", "status.wifi1", "status.wifi2", "status.wifi3"};
 		parts << Link::Tr("status.wifi").arg(Link::Tr(keys[std::clamp(cs.wifi, 0, 3)]));
 	}
-	return parts.join("  ·  ");
+	// one under the other, right-aligned at the top right (as in melonDS-Link)
+	return parts.join("\n");
 }
 
 // another folder for the ROMs of the 3DS (and the saves next to them). The files there move
