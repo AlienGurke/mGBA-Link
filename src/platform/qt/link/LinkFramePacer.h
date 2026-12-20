@@ -26,6 +26,9 @@ bool Enabled();
 // rate the sound is made for; gaps: how often the sound ran dry since the last call
 void FrameDone(bool active, double fill, double buffer, double fps, unsigned gaps);
 
+// HQ sound (MP2K mixer) in use this frame - for the log line
+void SetHqSound(bool enabled, bool active);
+
 // for the log (every 10 s, with the frame line): "" when nothing to say
 std::string TakeStats();
 

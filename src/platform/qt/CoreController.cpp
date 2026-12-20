@@ -24,6 +24,7 @@
 #include <mgba/feature/video-logger.h>
 #ifdef M_CORE_GBA
 #include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/extra/audio-mixer.h>
 #include <mgba/internal/gba/renderers/cache-set.h>
 #include <mgba/internal/gba/sharkport.h>
 #endif
@@ -1320,6 +1321,12 @@ void CoreController::finishFrame() {
 #endif
 		const mCoreSync& sync = m_threadContext.impl->sync;
 		const bool active = sync.audioWait && !m_fastForward && !m_fastForwardForced && left;
+#ifdef M_CORE_GBA
+		if (core->platform(core) == mPLATFORM_GBA) {
+			const GBA* gba = static_cast<const GBA*>(core->board);
+			Link::FramePacer::SetHqSound(GBAAudioMixerHQ(), gba->audio.externalMixing);
+		}
+#endif
 		Link::FramePacer::FrameDone(active, left ? (double) blip_samples_avail(left) : 0.0,
 		                            (double) core->getAudioBufferSize(core), sync.fpsTarget, gaps);
 	}

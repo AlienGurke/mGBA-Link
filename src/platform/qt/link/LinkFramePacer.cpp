@@ -40,6 +40,8 @@ struct Stats
 };
 std::mutex statsLock;
 Stats stats;
+std::atomic<bool> hqEnabled{false};
+std::atomic<uint32_t> hqFrames{0}, hqActiveFrames{0};
 
 // until "due": a high resolution timer of this thread's own (not timeBeginPeriod, which
 // changes the timer of the whole program), the last bit by looking at the clock
@@ -76,6 +78,13 @@ void waitUntil(Clock::time_point due)
 }
 
 void SetEnabled(bool on) { enabled = on; }
+
+void SetHqSound(bool on, bool active)
+{
+    hqEnabled = on;
+    ++hqFrames;
+    if (active) ++hqActiveFrames;
+}
 bool Enabled() { return enabled; }
 
 void FrameDone(bool active, double fill, double buffer, double fps, unsigned gaps)
@@ -158,18 +167,22 @@ std::string TakeStats()
         s = stats;
         stats = Stats{};
     }
-    char line[260];
+    char hq[96];
+    const uint32_t hf = hqFrames.exchange(0), ha = hqActiveFrames.exchange(0);
+    snprintf(hq, sizeof(hq), "; HQ sound %s%s", hqEnabled ? "on" : "off",
+             hqEnabled ? (ha == 0 ? " (not in use: the game's own sound)" : ha < hf ? " (in use part of the time)" : " (in use)") : "");
+    char line[360];
     if (!s.frames)
     {
         if (!s.gaps) return {};
-        snprintf(line, sizeof(line), "sound: ran dry %u times (frame timer not in use)", s.gaps);
+        snprintf(line, sizeof(line), "sound: ran dry %u times (frame timer not in use)%s", s.gaps, hq);
         return line;
     }
     snprintf(line, sizeof(line),
              "sound: ran dry %u times; frame timer %s: buffer %u samples, %.0f %% full on average "
-             "(lowest %.0f %%), speed %+.2f %% on average, %u frames at once (too little sound ahead)",
+             "(lowest %.0f %%), speed %+.2f %% on average, %u frames at once (too little sound ahead)%s",
              s.gaps, enabled ? "on" : "off", s.buffer, 100.0 * s.fillSum / s.frames,
-             100.0 * std::min(1.0, s.minFillShare), s.paced ? 100.0 * -s.adjustSum / s.paced : 0.0, s.catchUps);
+             100.0 * std::min(1.0, s.minFillShare), s.paced ? 100.0 * -s.adjustSum / s.paced : 0.0, s.catchUps, hq);
     return line;
 }
 
