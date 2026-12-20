@@ -53,6 +53,18 @@ bool GbaKeys(uint32_t& keys, bool& fastForward);
 // `fastForward`: then at most every 8 ms (more than the WiFi takes); else every frame
 void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame, bool fastForward);
 
+// --- the picture with mGBA's OpenGL renderer ("hwaccelVideo", higher resolution) ---
+// The CPU frame buffer stays empty then: the picture is in an OpenGL texture of the painter
+// thread, which reads it back at 240x160 for the 3DS (DisplayGL).
+// emulation thread, after each frame (instead of Frame): the frame number (and the link's stats)
+void FrameGL(uint64_t frame, bool fastForward);
+// painter thread: a new frame should be read back now for the 3DS (it wants a picture, a new
+// frame was reported by FrameGL; with fast forward at most every 8 ms). `frame`: its number.
+// Costs only two atomic loads when nothing is wanted
+bool WantsGLFrame(uint64_t& frame);
+// painter thread: the frame read back (240x160, stride 240, mGBA's color_t)
+void SubmitGLFrame(const uint32_t* px, uint64_t frame);
+
 // --- games started from the 3DS (UI thread unless said otherwise) ---
 // regularly: a game picked on the 3DS is prepared (ROM copied once, save fetched, with a
 // progress window); returns the ROM to start once it is ready ("" otherwise). `saveDir`:

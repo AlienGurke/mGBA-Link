@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QMutexLocker>
 #include <QOpenGLFunctions>
+#include <QOpenGLExtraFunctions>
 #ifdef QT_OPENGL_ES_2
 #include <QOpenGLFunctions_ES2>
 using QOpenGLFunctions_Baseline = QOpenGLFunctions_ES2;
@@ -28,6 +29,7 @@ using QOpenGLFunctions_Baseline = QOpenGLFunctions_3_2_Core;
 
 #include <mgba/core/core.h>
 #include <mgba-util/math.h>
+#include "link/LinkMgba.h"
 #ifdef BUILD_GL
 #include "platform/opengl/gl.h"
 #endif
@@ -493,6 +495,29 @@ PainterGL::PainterGL(QWindow* window, mGLWidget* widget, const QSurfaceFormat& f
 	m_drawTimer.setSingleShot(true);
 }
 
+// mGBA-Link: with the OpenGL renderer the picture is only in its texture (glTex(), at the
+// "videoScale" resolution; the CPU frame buffer stays empty). For the 3DS it is scaled down
+// to 240x160 (nearest: the game's own pixels) into a small framebuffer and read back into a
+// pixel buffer object - asynchronously, collected after the swap or at the next frame, so
+// neither this thread nor the emulation waits for the GPU. It is the raw game picture:
+// shaders and interframe blending only act on the way to the window
+struct PainterGL::LinkReadback {
+	static constexpr int kW = 240;
+	static constexpr int kH = 160;
+	static constexpr int kSlots = 3;
+	bool checked = false;
+	bool usable = false;
+#if defined(BUILD_GLES3)
+	GLuint fbo[2] = {};   // [0] reads the renderer's texture, [1] the 240x160 picture
+	GLuint rb = 0;
+	GLuint pbo[kSlots] = {};
+	GLsync fence[kSlots] = {};
+	uint64_t frame[kSlots] = {};
+	uint64_t order[kSlots] = {};
+	uint64_t seq = 0;
+#endif
+};
+
 PainterGL::~PainterGL() {
 	if (m_gl) {
 		destroy();
@@ -602,6 +627,7 @@ void PainterGL::destroy() {
 		return;
 	}
 	makeCurrent();
+	linkFree();
 #if defined(BUILD_GLES2) || defined(BUILD_GLES3)
 	if (m_shader.passes) {
 		mGLES2ShaderFree(&m_shader);
@@ -786,11 +812,13 @@ void PainterGL::draw() {
 		}
 	}
 	mCoreSyncWaitFrameEnd(sync);
+	linkCapture();
 
 	if (forceRedraw) {
 		m_delayTimer.restart();
 		performDraw();
 		m_backend->swap(m_backend);
+		linkCollect();
 	}
 }
 
@@ -982,6 +1010,187 @@ QOpenGLContext* PainterGL::shareContext() {
 	} else {
 		return m_gl.get();
 	}
+}
+
+
+void PainterGL::linkCapture() {
+#if defined(BUILD_GLES3)
+	// (only with the OpenGL renderer: then a video proxy feeds it in this thread)
+	if (!m_videoProxy || !m_context || !m_supportsShaders || !m_started || !m_gl) {
+		return;
+	}
+	if (m_link) {
+		linkCollect();
+	}
+	uint64_t frame = 0;
+	if (!Link::Mgba::WantsGLFrame(frame)) {
+		return;
+	}
+	if (QOpenGLContext::currentContext() != m_gl.get() || !m_gl->isValid()) {
+		return;
+	}
+	if (!m_link) {
+		m_link = std::make_unique<LinkReadback>();
+	}
+	LinkReadback& l = *m_link;
+	QOpenGLExtraFunctions* f = m_gl->extraFunctions();
+	if (!f) {
+		return;
+	}
+	if (!l.checked) {
+		l.checked = true;
+		// glBlitFramebuffer, pixel buffer objects and fences: OpenGL 3.0 / OpenGL ES 3.0
+		l.usable = m_gl->format().majorVersion() >= 3;
+		if (!l.usable) {
+			return;
+		}
+		f->glGenFramebuffers(2, l.fbo);
+		f->glGenRenderbuffers(1, &l.rb);
+		f->glGenBuffers(LinkReadback::kSlots, l.pbo);
+		GLint prevRb = 0, prevFb = 0, prevPack = 0;
+		f->glGetIntegerv(GL_RENDERBUFFER_BINDING, &prevRb);
+		f->glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFb);
+		f->glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
+		f->glBindRenderbuffer(GL_RENDERBUFFER, l.rb);
+		f->glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, LinkReadback::kW, LinkReadback::kH);
+		f->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, l.fbo[1]);
+		f->glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, l.rb);
+		l.usable = f->glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+		for (int i = 0; i < LinkReadback::kSlots; ++i) {
+			f->glBindBuffer(GL_PIXEL_PACK_BUFFER, l.pbo[i]);
+			f->glBufferData(GL_PIXEL_PACK_BUFFER, LinkReadback::kW * LinkReadback::kH * 4, nullptr, GL_STREAM_READ);
+		}
+		f->glBindBuffer(GL_PIXEL_PACK_BUFFER, prevPack);
+		f->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevFb);
+		f->glBindRenderbuffer(GL_RENDERBUFFER, prevRb);
+	}
+	if (!l.usable) {
+		return;
+	}
+	const QSize dims = m_context->screenDimensions();
+	const int scale = dims.width() / LinkReadback::kW;
+	const int tex = glTex();
+	if (tex <= 0 || scale < 1 || dims.width() != LinkReadback::kW * scale || dims.height() != LinkReadback::kH * scale) {
+		return;
+	}
+
+	GLint prevRead = 0, prevDraw = 0, prevPack = 0, prevAlign = 4, prevRowLength = 0;
+	f->glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+	f->glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
+	f->glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
+	f->glGetIntegerv(GL_PACK_ALIGNMENT, &prevAlign);
+	f->glGetIntegerv(GL_PACK_ROW_LENGTH, &prevRowLength);
+	const GLboolean scissor = f->glIsEnabled(GL_SCISSOR_TEST);
+
+	f->glBindFramebuffer(GL_READ_FRAMEBUFFER, l.fbo[0]);
+	f->glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+	if (f->glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+		const int slot = l.seq % LinkReadback::kSlots;
+		if (l.fence[slot]) {
+			// (not collected yet - the GPU is behind: that older one is dropped)
+			f->glDeleteSync(l.fence[slot]);
+			l.fence[slot] = nullptr;
+		}
+		if (scissor) {
+			f->glDisable(GL_SCISSOR_TEST);
+		}
+		f->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, l.fbo[1]);
+		f->glBlitFramebuffer(0, 0, dims.width(), dims.height(), 0, 0, LinkReadback::kW, LinkReadback::kH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		f->glBindFramebuffer(GL_READ_FRAMEBUFFER, l.fbo[1]);
+		f->glBindBuffer(GL_PIXEL_PACK_BUFFER, l.pbo[slot]);
+		f->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+		f->glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+		// RGBA bytes: R in the low byte, as mGBA's color_t; row 0 is the GBA's line 0 (as in
+		// the renderer's own getPixels)
+		f->glReadPixels(0, 0, LinkReadback::kW, LinkReadback::kH, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		l.fence[slot] = f->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+		l.frame[slot] = frame;
+		l.order[slot] = ++l.seq;
+		if (scissor) {
+			f->glEnable(GL_SCISSOR_TEST);
+		}
+	}
+	f->glBindFramebuffer(GL_READ_FRAMEBUFFER, l.fbo[0]);
+	f->glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+
+	f->glPixelStorei(GL_PACK_ALIGNMENT, prevAlign);
+	f->glPixelStorei(GL_PACK_ROW_LENGTH, prevRowLength);
+	f->glBindBuffer(GL_PIXEL_PACK_BUFFER, prevPack);
+	f->glBindFramebuffer(GL_READ_FRAMEBUFFER, prevRead);
+	f->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDraw);
+#endif
+}
+
+void PainterGL::linkCollect() {
+#if defined(BUILD_GLES3)
+	if (!m_link || !m_link->usable || !m_gl || QOpenGLContext::currentContext() != m_gl.get()) {
+		return;
+	}
+	LinkReadback& l = *m_link;
+	QOpenGLExtraFunctions* f = m_gl->extraFunctions();
+	if (!f) {
+		return;
+	}
+	// the newest picture the GPU has finished (never waits: timeout 0); older ones are dropped
+	int ready = -1;
+	for (int i = 0; i < LinkReadback::kSlots; ++i) {
+		if (!l.fence[i]) {
+			continue;
+		}
+		const GLenum r = f->glClientWaitSync(l.fence[i], GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+		if (r == GL_TIMEOUT_EXPIRED) {
+			continue;
+		}
+		f->glDeleteSync(l.fence[i]);
+		l.fence[i] = nullptr;
+		if (r == GL_WAIT_FAILED) {
+			continue;
+		}
+		if (ready < 0 || l.order[i] > l.order[ready]) {
+			ready = i;
+		}
+	}
+	if (ready < 0) {
+		return;
+	}
+	// (an older one still under way would be behind this one: dropped)
+	for (int i = 0; i < LinkReadback::kSlots; ++i) {
+		if (l.fence[i] && l.order[i] < l.order[ready]) {
+			f->glDeleteSync(l.fence[i]);
+			l.fence[i] = nullptr;
+		}
+	}
+	GLint prevPack = 0;
+	f->glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
+	f->glBindBuffer(GL_PIXEL_PACK_BUFFER, l.pbo[ready]);
+	const void* px = f->glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, LinkReadback::kW * LinkReadback::kH * 4, GL_MAP_READ_BIT);
+	if (px) {
+		Link::Mgba::SubmitGLFrame(static_cast<const uint32_t*>(px), l.frame[ready]);
+		f->glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+	}
+	f->glBindBuffer(GL_PIXEL_PACK_BUFFER, prevPack);
+#endif
+}
+
+void PainterGL::linkFree() {
+	if (!m_link) {
+		return;
+	}
+#if defined(BUILD_GLES3)
+	LinkReadback& l = *m_link;
+	QOpenGLExtraFunctions* f = m_gl ? m_gl->extraFunctions() : nullptr;
+	if (l.fbo[0] && f && QOpenGLContext::currentContext() == m_gl.get()) {
+		for (int i = 0; i < LinkReadback::kSlots; ++i) {
+			if (l.fence[i]) {
+				f->glDeleteSync(l.fence[i]);
+			}
+		}
+		f->glDeleteBuffers(LinkReadback::kSlots, l.pbo);
+		f->glDeleteFramebuffers(2, l.fbo);
+		f->glDeleteRenderbuffers(1, &l.rb);
+	}
+#endif
+	m_link.reset();
 }
 
 #endif

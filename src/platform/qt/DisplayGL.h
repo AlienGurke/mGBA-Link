@@ -192,6 +192,13 @@ private:
 	void dequeue();
 	void dequeueAll(bool keep = false);
 
+	// mGBA-Link: the OpenGL renderer's frame for the 3DS (240x160, read back asynchronously)
+	struct LinkReadback;
+	void linkCapture();
+	void linkCollect();
+	void linkFree();
+	std::unique_ptr<LinkReadback> m_link;
+
 	std::array<std::array<uint32_t, 0x100000>, 3> m_buffers;
 	QList<uint32_t*> m_free;
 	QQueue<uint32_t*> m_queue;

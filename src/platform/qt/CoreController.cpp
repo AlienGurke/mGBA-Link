@@ -1274,6 +1274,9 @@ void CoreController::finishFrame() {
 			Link::Mgba::Frame(reinterpret_cast<const uint32_t*>(m_activeBuffer.constData()), width, height,
 			                  width, m_frameCounter, m_fastForward || m_fastForwardForced);
 		}
+	} else if (m_linkPort && platform() == mPLATFORM_GBA) {
+		// mGBA-Link: OpenGL renderer - the picture is read back in the painter thread (DisplayGL)
+		Link::Mgba::FrameGL(m_frameCounter, m_fastForward || m_fastForwardForced);
 	}
 
 	// mGBA-Link: the game runs (its play time; nothing called while it is paused)

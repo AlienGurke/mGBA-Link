@@ -287,6 +287,45 @@ void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride,
     c.SubmitGba(px, false, frame, stride);
 }
 
+namespace
+{
+// FrameGL -> painter thread: the last frame finished with the OpenGL renderer (0: none yet)
+std::atomic<uint64_t> g_glSeq { 0 };
+std::atomic<uint64_t> g_glFrame { 0 };
+std::atomic<bool> g_glFastForward { false };
+}
+
+void FrameGL(uint64_t frame, bool fastForward)
+{
+    emuFrameDone(nowUs());
+    g_glFrame.store(frame, std::memory_order_relaxed);
+    g_glFastForward.store(fastForward, std::memory_order_relaxed);
+    g_glSeq.fetch_add(1, std::memory_order_release);
+}
+
+bool WantsGLFrame(uint64_t& frame)
+{
+    static uint64_t lastSeq = 0;    // (painter thread)
+    static int64_t lastUs = 0;
+    const uint64_t seq = g_glSeq.load(std::memory_order_acquire);
+    if (seq == lastSeq) return false;
+    if (!Get().WantsVideo()) { lastSeq = seq; return false; }
+    const int64_t now = nowUs();
+    if (g_glFastForward.load(std::memory_order_relaxed) && now - lastUs < 8000) return false;
+    lastSeq = seq;
+    lastUs = now;
+    frame = g_glFrame.load(std::memory_order_relaxed);
+    return true;
+}
+
+void SubmitGLFrame(const uint32_t* px, uint64_t frame)
+{
+    if (!px) return;
+    Client& c = Get();
+    if (!c.WantsVideo()) return;
+    c.SubmitGba(px, false, frame, 240);
+}
+
 bool GbaKeys(uint32_t& keys, bool& fastForward)
 {
     const int64_t t0 = nowUs();
