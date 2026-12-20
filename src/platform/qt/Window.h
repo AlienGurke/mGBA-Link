@@ -12,6 +12,7 @@
 #include <QMainWindow>
 #include <QTimer>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -225,6 +226,7 @@ private:
 	qint64 m_linkStatusShownMs = 0;
 	uint32_t m_linkStatusConn = 0;
 	int m_linkWarnedAt = 101;
+	std::atomic<bool> m_linkGameRunning{false};   // (read by background work of the link)
 	QString linkRunningGame() const;
 	QTimer m_linkTimer;
 	int m_linkLastState = -1;

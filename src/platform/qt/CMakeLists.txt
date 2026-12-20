@@ -431,6 +431,7 @@ set(LINK_SOURCES
 	link/LinkLang.cpp
 	link/LinkMgba.cpp
 	link/LinkPacing.cpp
+	link/LinkRomDialog.cpp
 	link/LinkSession.cpp
 	link/lz4/lz4.c)
 add_library(mgba-link-client STATIC ${LINK_SOURCES})

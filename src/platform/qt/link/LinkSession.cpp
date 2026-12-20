@@ -11,6 +11,7 @@
 #include "LinkLang.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 
@@ -649,6 +650,11 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
 std::string Session::RemoteSavePath(const std::string& romDir, const std::string& romName)
 {
     std::string base = stripExt(romName);
+    // a GBA game: its save is where open_agb_firm (Advance Menu) keeps it on the 3DS
+    std::string lower = romName;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+    if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".gba") == 0)
+        return "/3ds/open_agb_firm/saves/" + base + ".sav";
     std::string save = romDir + "/saves/" + base + ".sav";
     std::string alt = romDir + "/" + base + ".sav";
     uint64_t size = 0;

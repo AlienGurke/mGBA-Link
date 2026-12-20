@@ -15,6 +15,7 @@
 #include "link/LinkLang.h"
 #include "link/LinkMgba.h"
 #include "link/LinkProto.h"
+#include "link/LinkRomDialog.h"
 #include "link/LinkSession.h"
 
 #include <QApplication>
@@ -269,6 +270,8 @@ void Window::linkBuildMenu() {
 	disconnect->setEnabled(false);
 	m_actions.addSeparator("link");
 
+	// the GBA games of the 3DS: copy ahead, delete from the PC, backups
+	action("menu.roms", "linkRoms", [this]() { LinkRomDialog::openDlg(this); }, "link");
 	// the folders (as in melonDS-Link and Azahar-Link)
 	submenu("menu.folders", "linkFolders", "link");
 	auto folder = [&](const char* key, const QString& id, std::function<std::string()> dir) {

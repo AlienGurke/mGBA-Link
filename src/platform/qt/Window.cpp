@@ -68,6 +68,7 @@
 #include "link/LinkMgba.h"
 #include "link/LinkClient.h"
 #include "link/LinkLang.h"
+#include "link/LinkSession.h"
 #include "TileView.h"
 #include "VideoProxy.h"
 #include "VideoView.h"
@@ -1262,6 +1263,7 @@ void Window::linkSetup() {
 		}
 	}
 	linkApplySettings();
+	Link::Session::EmuActive = [this]() { return m_linkGameRunning.load(); };
 	Link::Mgba::SetKnownHosts(linkKnownHosts(), linkKnownConsoles());
 	Link::Mgba::SetOnHostFound(this, [this](const QString& host, const QString& console) {
 		// a console found on the network: kept, so the search takes this 3DS again later
@@ -1398,6 +1400,7 @@ QString Window::linkRunningGame() const {
 // knows about the game here
 void Window::linkGames(int state) {
 	const bool running = m_controller && !m_controller->isPaused();
+	m_linkGameRunning = (bool) m_controller;
 	const bool fromLink = m_controller && !m_controller->linkGame().isEmpty();
 
 	// the 3DS went away (WiFi gone, app closed) during a game it started: paused, so nothing
@@ -1458,6 +1461,24 @@ void Window::linkGames(int state) {
 		m_linkPausedByLoss = false;
 		m_controller->stop();
 		linkNote(Link::Note::Pause, Link::Mgba::Tr("stop.done"));
+	}
+	// save backups from the 3DS menu: the list, and one put back on the 3DS (a running game of it
+	// ends first - its save is written on the way out)
+	{
+		std::string rom;
+		int index = 0;
+		uint32_t token = 0;
+		if (Link::Get().TakeBackupListRequest(rom)) {
+			Link::Session::Get().SendBackupList(rom);
+		}
+		if (Link::Get().TakeRestoreRequest(rom, index, token)) {
+			const QString name = QFileInfo(QString::fromStdString(rom)).completeBaseName();
+			if (m_controller && linkRunningGame() == name) {
+				m_linkPausedByLoss = false;
+				m_controller->stop();
+			}
+			Link::Session::Get().RestoreFrom3ds(rom, index, token);
+		}
 	}
 	// a screenshot asked for on the 3DS
 	if (Link::Mgba::TakeScreenshotRequest()) {
