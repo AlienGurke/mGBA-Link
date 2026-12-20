@@ -204,6 +204,7 @@ void Window::linkApplySettings() {
 	m_linkStatusBigOnly = linkFlag(m_config, "statusBigOnly", false);
 	m_linkBlackout = linkFlag(m_config, "blackout", true);
 	Link::FramePacer::SetEnabled(linkFlag(m_config, "framePacer", true));
+	Link::FramePacer::SetVrr(linkFlag(m_config, "vrr", false));
 	Link::Session::SetRomCacheDir(m_config->getQtOption("romDir", "link").toString().toStdString());
 	GBAAudioMixerSetHQ(linkFlag(m_config, "hqSound", true));
 	m_linkStatusBattery = linkFlag(m_config, "statusBattery", true);
@@ -410,6 +411,15 @@ void Window::linkBuildMenu() {
 		Link::FramePacer::SetEnabled(on);
 		m_config->setQtOption("framePacer", on, "link");
 		changeRenderer();
+	}, "linkPc");
+	toggle("menu.vrr", "linkVrr", Link::FramePacer::Vrr(), [this](bool on) {
+		Link::FramePacer::SetVrr(on);
+		m_config->setQtOption("vrr", on, "link");
+		if (isFullScreen()) {
+			// takes effect at once: full screen again with / without the border
+			exitFullScreen();
+			enterFullScreen();
+		}
 	}, "linkPc");
 	toggle("menu.blackout", "linkBlackout", m_linkBlackout, [this](bool on) {
 		m_linkBlackout = on;

@@ -25,6 +25,7 @@ using QOpenGLFunctions_Baseline = QOpenGLFunctions_3_2_Core;
 #include <QWindow>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 
 #include <mgba/core/core.h>
@@ -494,6 +495,9 @@ PainterGL::PainterGL(QWindow* window, mGLWidget* widget, const QSurfaceFormat& f
 	}
 	connect(&m_drawTimer, &QTimer::timeout, this, &PainterGL::draw);
 	m_drawTimer.setSingleShot(true);
+	connect(&m_repeatTimer, &QTimer::timeout, this, &PainterGL::linkRepeat);
+	m_repeatTimer.setSingleShot(true);
+	m_repeatTimer.setTimerType(Qt::PreciseTimer);
 }
 
 // mGBA-Link: with the OpenGL renderer the picture is only in its texture (glTex(), at the
@@ -528,6 +532,7 @@ PainterGL::~PainterGL() {
 void PainterGL::setThread(QThread* thread) {
 	moveToThread(thread);
 	m_drawTimer.moveToThread(thread);
+	m_repeatTimer.moveToThread(thread);
 }
 
 void PainterGL::makeCurrent() {
@@ -799,11 +804,13 @@ void PainterGL::draw() {
 		if (m_swapInterval != 1) {
 			swapInterval(1);
 		}
+		m_repeatTimer.stop();
 		linkCapture();
 		m_delayTimer.restart();
 		performDraw();
 		m_backend->swap(m_backend);
 		linkCollect();
+		linkRepeatSchedule();
 		return;
 	}
 	if (!mCoreSyncWaitFrameStart(sync)) {
@@ -867,6 +874,7 @@ void PainterGL::stop() {
 
 void PainterGL::doStop() {
 	m_drawTimer.stop();
+	m_repeatTimer.stop();
 	m_active = false;
 	m_started = false;
 	dequeueAll(false);
@@ -938,6 +946,48 @@ void PainterGL::dequeue() {
 			m_free.append(m_buffer);
 		}
 		m_buffer = buffer;
+	}
+}
+
+// G-Sync / FreeSync in full screen (Link::FramePacer::VrrActive): with variable refresh the
+// screen shows a picture when it comes, so at 60 frames/s it would run at 60 Hz - on an OLED the
+// picture then gets brighter / its gamma shifts. So the same frame is shown n times, evenly
+// (60 x 4 = 240 Hz on a 280 Hz screen): the screen stays near its full rate and every game frame
+// still lasts exactly the same time.
+void PainterGL::linkRepeatSchedule() {
+	m_repeatDone = 1;
+	m_repeatCount = 1;
+	if (!Link::FramePacer::VrrActive() || !m_started || !m_context) {
+		return;
+	}
+	const double fps = m_context->thread()->impl->sync.fpsTarget;
+	const double hz = m_window->screen() ? m_window->screen()->refreshRate() : 60.0;
+	if (fps <= 0 || hz <= 0) {
+		return;
+	}
+	m_repeatCount = std::max(1, std::min(8, (int) std::floor(hz * 0.95 / fps)));
+	if (m_repeatCount <= 1) {
+		return;
+	}
+	m_repeatPeriodMs = 1000.0 / fps / m_repeatCount;
+	m_repeatClock.restart();
+	m_repeatTimer.start(std::max(1, (int) std::lround(m_repeatPeriodMs)));
+}
+
+void PainterGL::linkRepeat() {
+	if (!m_started || !m_active || m_repeatDone >= m_repeatCount || !Link::FramePacer::VrrActive()) {
+		return;
+	}
+	if (m_interrupter.held()) {
+		return;
+	}
+	performDraw();
+	m_backend->swap(m_backend);
+	++m_repeatDone;
+	if (m_repeatDone < m_repeatCount) {
+		const double due = m_repeatPeriodMs * m_repeatDone;
+		const double left = due - m_repeatClock.nsecsElapsed() / 1e6;
+		m_repeatTimer.start(std::max(1, (int) std::lround(left)));
 	}
 }
 

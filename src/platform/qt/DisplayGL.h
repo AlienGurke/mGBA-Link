@@ -185,6 +185,7 @@ signals:
 
 private slots:
 	void doStop();
+	void linkRepeat();
 
 private:
 	void makeCurrent();
@@ -218,6 +219,13 @@ private:
 	bool m_active = false;
 	bool m_started = false;
 	QTimer m_drawTimer;
+	// mGBA-Link, G-Sync in full screen: the same frame shown again until the next one
+	QTimer m_repeatTimer;
+	QElapsedTimer m_repeatClock;
+	int m_repeatDone = 0;
+	int m_repeatCount = 1;
+	double m_repeatPeriodMs = 0;
+	void linkRepeatSchedule();
 	std::shared_ptr<CoreController> m_context;
 	CoreController::Interrupter m_interrupter;
 	bool m_supportsShaders;

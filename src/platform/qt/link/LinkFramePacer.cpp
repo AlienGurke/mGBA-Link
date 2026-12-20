@@ -152,6 +152,12 @@ void SetHqSound(bool on, bool active, uint32_t underflowsTotal)
 }
 bool Enabled() { return enabled; }
 
+std::atomic<bool> vrr{false}, vrrActive{false};
+void SetVrr(bool on) { vrr = on; }
+bool Vrr() { return vrr; }
+void SetVrrActive(bool on) { vrrActive = on; }
+bool VrrActive() { return vrrActive && enabled; }
+
 void FrameDone(bool active, double fill, double buffer, double fps, unsigned gaps)
 {
     if (gaps)

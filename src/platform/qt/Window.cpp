@@ -892,13 +892,18 @@ void Window::enterFullScreen() {
 	if (!windowHandle()) {
 		winId();
 	}
+	// (with "G-Sync / FreeSync in full screen" on: no border, the picture goes straight to the
+	// screen, and the painter shows every frame several times - Link::FramePacer::SetVrr)
 	if (windowHandle()) {
-		QWindowsWindowFunctions::setHasBorderInFullScreen(windowHandle(), true);
+		QWindowsWindowFunctions::setHasBorderInFullScreen(windowHandle(), !Link::FramePacer::Vrr());
 	}
 #endif
+	Link::FramePacer::SetVrrActive(Link::FramePacer::Vrr());
 	showFullScreen();
 #ifdef Q_OS_WIN
-	linkFullScreenFrame(true);
+	if (!Link::FramePacer::Vrr()) {
+		linkFullScreenFrame(true);
+	}
 #endif
 #ifndef Q_OS_MAC
 	if (m_controller && !m_controller->isPaused()) {
@@ -916,6 +921,7 @@ void Window::exitFullScreen() {
 #ifdef Q_OS_WIN
 	linkFullScreenFrame(false);
 #endif
+	Link::FramePacer::SetVrrActive(false);
 	showNormal();
 }
 
