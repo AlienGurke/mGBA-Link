@@ -20,15 +20,6 @@ namespace FramePacer
 void SetEnabled(bool on);
 bool Enabled();
 
-// G-Sync / FreeSync in full screen: the picture goes straight to the screen (no 1-pixel border)
-// and every frame is shown several times (60 fps x 4 = 240 Hz on a 280 Hz screen), so the
-// screen keeps running near its full refresh rate - an OLED shifts brightness and gamma at a
-// low one. SetVrr: the setting; SetVrrActive: the window is in full screen with it right now.
-void SetVrr(bool on);
-bool Vrr();
-void SetVrrActive(bool on);
-bool VrrActive();
-
 // emulation thread, at the end of every frame (after it went to the screen and the 3DS):
 // waits until the next one is due. active: normal speed with "sync to audio"; fill: sound
 // samples the emulation is ahead, buffer: how many it may be ahead at most; fps: the frame
