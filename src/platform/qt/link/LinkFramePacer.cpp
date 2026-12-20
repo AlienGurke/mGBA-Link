@@ -261,8 +261,32 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
     stats.targetShare = st.targetShare;
 }
 
+std::atomic<uint64_t> consumedSamples{0};
+std::atomic<unsigned> consumedCalls{0};
+std::atomic<int> consumedRate{0};
+void AddConsumed(uint64_t samples, int rate, unsigned calls)
+{
+    consumedSamples += samples;
+    consumedCalls += calls;
+    if (rate > 0) consumedRate = rate;
+}
+
 std::string TakeStats()
 {
+    // how fast the sound card took the sound since the last line (it should be its own rate;
+    // less: it was not asked often enough, the emulation then has to slow down)
+    static Clock::time_point lastTake{};
+    const auto takeNow = Clock::now();
+    const double takeSecs = lastTake == Clock::time_point{} ? 0.0 : std::chrono::duration<double>(takeNow - lastTake).count();
+    lastTake = takeNow;
+    const uint64_t took = consumedSamples.exchange(0);
+    const unsigned tookCalls = consumedCalls.exchange(0);
+    char card[160] = "";
+    if (takeSecs > 1.0 && consumedRate > 0)
+    {
+        snprintf(card, sizeof(card), "; the sound card took %.0f samples/s (it runs at %d), %.0f times/s",
+                 took / takeSecs, consumedRate.load(), tookCalls / takeSecs);
+    }
     Stats s;
     {
         std::lock_guard<std::mutex> l(statsLock);
@@ -278,21 +302,21 @@ std::string TakeStats()
     snprintf(hq, sizeof(hq), "; HQ sound %s%s, its samples late %u times", hqEnabled ? "on" : "off",
              hqEnabled ? (ha == 0 ? " (not in use: the game's own sound)" : ha < hf ? " (in use part of the time)" : " (in use)") : "",
              newUnderflows);
-    char line[560];
+    char line[760];
     if (!s.frames)
     {
         if (!s.gaps) return {};
-        snprintf(line, sizeof(line), "sound: ran dry %u times (frame timer not in use)%s", s.gaps, hq);
+        snprintf(line, sizeof(line), "sound: ran dry %u times (frame timer not in use)%s%s", s.gaps, hq, card);
         return line;
     }
     snprintf(line, sizeof(line),
              "sound: ran dry %u times; frame timer %s: buffer %u samples, target %.0f %%, %.0f %% full on average "
              "(lowest %.0f %%), speed %+.2f %% on average, %u frames at once (too little sound ahead); "
-             "frames started over 2 ms late %u (latest %.1f ms, waiting with %s); a frame took %.1f ms on average (longest %.1f ms)%s",
+             "frames started over 2 ms late %u (latest %.1f ms, waiting with %s); a frame took %.1f ms on average (longest %.1f ms)%s%s",
              s.gaps, enabled ? "on" : "off", s.buffer, 100.0 * s.targetShare, 100.0 * s.fillSum / s.frames,
              100.0 * std::min(1.0, s.minFillShare), s.paced ? 100.0 * -s.adjustSum / s.paced : 0.0, s.catchUps, s.late2, s.lateMax,
              waitKind.load() == 1 ? "high resolution timer" : waitKind.load() == 2 ? "Sleep at 1 ms" : "-",
-             s.workSum / s.frames, s.workMax, hq);
+             s.workSum / s.frames, s.workMax, hq, card);
     return line;
 }
 

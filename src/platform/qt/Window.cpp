@@ -900,6 +900,7 @@ void Window::enterFullScreen() {
 #ifdef Q_OS_WIN
 	linkFullScreenFrame(true);
 #endif
+	Link::Session::Log("picture on the PC: full screen");
 #ifndef Q_OS_MAC
 	if (m_controller && !m_controller->isPaused()) {
 		menuBar()->hide();
@@ -916,7 +917,8 @@ void Window::exitFullScreen() {
 #ifdef Q_OS_WIN
 	linkFullScreenFrame(false);
 #endif
-	showNormal();
+Link::Session::Log("picture on the PC: window");
+		showNormal();
 }
 
 void Window::toggleFullScreen() {

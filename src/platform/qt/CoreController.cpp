@@ -1317,6 +1317,12 @@ void CoreController::finishFrame() {
 		unsigned gaps = 0;
 #ifdef BUILD_SDL
 		gaps = mSDLAudioTakeGaps();
+		{
+			int rate = 0;
+			unsigned calls = 0;
+			const uint64_t took = mSDLAudioTakeConsumed(&rate, &calls);
+			Link::FramePacer::AddConsumed(took, rate, calls);
+		}
 #endif
 		const mCoreSync& sync = m_threadContext.impl->sync;
 		const bool active = sync.audioWait && !m_fastForward && !m_fastForwardForced && left;

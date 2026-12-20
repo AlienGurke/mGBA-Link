@@ -26,6 +26,20 @@ unsigned mSDLAudioTakeGaps(void) {
 	return __atomic_exchange_n(&_gaps, 0, __ATOMIC_RELAXED);
 }
 
+// mGBA-Link: how many samples the sound card took (for the log: does it take them at its rate?)
+static uint64_t _consumed;
+static int _deviceRate;
+static unsigned _calls;
+uint64_t mSDLAudioTakeConsumed(int* rate, unsigned* calls) {
+	if (rate) {
+		*rate = _deviceRate;
+	}
+	if (calls) {
+		*calls = __atomic_exchange_n(&_calls, 0, __ATOMIC_RELAXED);
+	}
+	return __atomic_exchange_n(&_consumed, 0, __ATOMIC_RELAXED);
+}
+
 bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext) {
 #if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
 	if (!getenv("SDL_AUDIODRIVER")) {
@@ -123,6 +137,9 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	blip_set_rates(left, clockRate, audioContext->obtainedSpec.freq * fauxClock);
 	blip_set_rates(right, clockRate, audioContext->obtainedSpec.freq * fauxClock);
 	len /= 2 * audioContext->obtainedSpec.channels;
+	_deviceRate = audioContext->obtainedSpec.freq;
+	__atomic_fetch_add(&_consumed, (uint64_t) len, __ATOMIC_RELAXED);
+	__atomic_fetch_add(&_calls, 1, __ATOMIC_RELAXED);
 	int available = blip_samples_avail(left);
 	if (available > len) {
 		available = len;
