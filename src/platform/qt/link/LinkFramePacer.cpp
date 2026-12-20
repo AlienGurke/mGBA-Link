@@ -26,6 +26,7 @@ std::atomic<bool> enabled{true};
 struct State
 {
     bool running = false;
+    bool filling = false;   // just (re)started: no waiting until the buffer is half full
     Clock::time_point next;
     double avgFill = 0;
 };
@@ -104,11 +105,20 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
     {
         // (re)start - after a pause, a stall, fast forward: from now on
         st.running = true;
+        st.filling = true;
         st.next = now;
         st.avgFill = fill;
     }
+    else if (st.filling && fill < target)
+    {
+        // just started: the frames at once until there is enough sound ahead
+        st.next = now;
+        st.avgFill = fill;
+        add.catchUps = 1;
+    }
     else
     {
+        st.filling = false;
         // the sound buffer on average (it goes up and down by a device piece all the time)
         st.avgFill += (fill - st.avgFill) * 0.05;
         if (fill < target * 0.4)
