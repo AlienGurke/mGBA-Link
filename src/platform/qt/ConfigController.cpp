@@ -119,7 +119,7 @@ ConfigController::ConfigController(QObject* parent)
 	m_opts.audioSync = CoreController::AUDIO_SYNC;
 	m_opts.videoSync = CoreController::VIDEO_SYNC;
 	m_opts.fpsTarget = 60;
-	m_opts.audioBuffers = 1536;
+	m_opts.audioBuffers = 512;   // mGBA-Link: 1536 (35 ms) made the frames come in pairs (the log: every second one 33-41 ms after the last, the 3DS got 29 a second)
 	m_opts.sampleRate = 44100;
 	m_opts.volume = 0x100;
 	m_opts.logLevel = mLOG_WARN | mLOG_ERROR | mLOG_FATAL;
