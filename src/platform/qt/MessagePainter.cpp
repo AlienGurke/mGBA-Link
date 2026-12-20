@@ -7,11 +7,13 @@
 
 #include "GBAApp.h"
 
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QtMath>
 
 #include <algorithm>
+#include <cmath>
 
 #include <mgba/gba/interface.h>
 
@@ -39,8 +41,8 @@ void MessagePainter::resize(const QSize& size, qreal scaleFactor) {
 	m_world.reset();
 	m_world.scale(area / 170., area / 170.);
 	m_size = size;
-	// mGBA-Link: messages small in a dark, see-through box at the bottom left (as in
-	// melonDS-Link) - a bit bigger in a big window, never filling the bottom of the game
+	// mGBA-Link: messages small in a dark, see-through box at the top left (as in
+	// melonDS-Link) - a bit bigger in a big window
 	m_messageFont = QGuiApplication::font();
 	m_messageFont.setPixelSize(std::clamp((int) (drawH / 62), 12, 20));
 
@@ -49,6 +51,7 @@ void MessagePainter::resize(const QSize& size, qreal scaleFactor) {
 
 	m_mutex.lock();
 	redraw();
+	redrawStatus();
 	m_mutex.unlock();
 }
 
@@ -78,18 +81,93 @@ void MessagePainter::redraw() {
 	painter.setPen(QColor(255, 255, 255, 235));
 	painter.drawStaticText(QPointF(pad, pad * 0.6), m_message);
 	painter.end();
-	m_local = QPoint(margin, m_size.height() - (int) box.height() - margin);
+	m_local = QPoint(margin, margin);
 	m_pixmap = m_pixmapBuffer;
 }
 
-void MessagePainter::paint(QPainter* painter) {
+// the status line as a picture: the same small font, right-aligned at the top right; dimmer
+// when it moves (it stays on screen all the time then - OLED)
+void MessagePainter::redrawStatus() {
+	if (m_status.text().isEmpty() || !m_statusMode.load()) {
+		m_statusPixmap = QPixmap();
+		return;
+	}
+	const int pad = std::max(4, m_messageFont.pixelSize() / 2);
+	m_status.setTextWidth(-1);
+	m_status.prepare(QTransform(), m_messageFont);
+	const QSizeF text = m_status.size();
+	m_statusBox = QSizeF(text.width() + 2 * pad, text.height() + pad * 1.2);
+	QPixmap pix(qCeil(m_statusBox.width() * m_scaleFactor), qCeil(m_statusBox.height() * m_scaleFactor));
+	pix.setDevicePixelRatio(m_scaleFactor);
+	pix.fill(Qt::transparent);
+	QPainter painter(&pix);
+	painter.setRenderHint(QPainter::Antialiasing);
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(QColor(0, 0, 0, 150));
+	painter.drawRoundedRect(QRectF(QPointF(0, 0), m_statusBox), pad * 0.9, pad * 0.9);
+	painter.setFont(m_messageFont);
+	painter.setPen(m_statusMode.load() >= 2 ? QColor(150, 150, 150, 220) : QColor(225, 225, 225, 235));
+	painter.drawStaticText(QPointF(pad, pad * 0.6), m_status);
+	painter.end();
+	m_statusPixmap = pix;
+}
+
+QPoint MessagePainter::statusPos() const {
+	const int margin = std::max(6, m_messageFont.pixelSize() * 2 / 3);
+	int dx = 0, dy = 0;
+	const double t = QDateTime::currentMSecsSinceEpoch() / 1000.0;
+	const int mode = m_statusMode.load();
+	if (mode == 3) {
+		// back and forth at a constant speed over a bigger area (two unrelated periods), so it
+		// sweeps it evenly - also well away from the corner most of the time
+		const double h = m_statusBox.height();
+		const double rangeY = std::max(0.0, std::min(h * 6, m_size.height() / 3.0 - h));
+		const double rangeX = 60;
+		auto zigzag = [](double t, double period) {
+			const double p = std::fmod(t, period) / period;
+			return p < 0.5 ? p * 2.0 : (1.0 - p) * 2.0;
+		};
+		dy = (int) (zigzag(t, std::max(60.0, 2.0 * rangeY / 0.2)) * rangeY);
+		dx = (int) (zigzag(t + 371.0, 2.0 * rangeX / 0.1 * 1.0937) * rangeX);
+	} else if (mode == 2) {
+		// a pixel every few seconds
+		dx = (int) (30.0 * (0.5 - 0.5 * std::cos(t * 6.283185307 / 613.0)));
+		dy = (int) (20.0 * (0.5 - 0.5 * std::cos(t * 6.283185307 / 457.0)));
+	}
+	return QPoint(m_size.width() - margin - (int) m_statusBox.width() - dx, margin + dy);
+}
+
+void MessagePainter::setLinkStatus(const QString& text, int mode) {
+	QMutexLocker locker(&m_mutex);
+	if (text == m_status.text() && mode == m_statusMode.load()) {
+		return;
+	}
+	m_status.setText(text);
+	m_statusMode = text.isEmpty() ? 0 : mode;
+	redrawStatus();
+}
+
+bool MessagePainter::setLinkBlackout(bool on) {
+	return m_blackout.exchange(on) != on;
+}
+
+void MessagePainter::paint(QPainter* painter, bool messages) {
+	if (m_blackout) {
+		// mGBA-Link: nothing lit while the 3DS is closed (OLED)
+		painter->fillRect(QRect(-16, -16, m_size.width() + 32, m_size.height() + 32), Qt::black);
+		return;
+	}
 	{
 		// (redraw() replaces the picture and its place in the UI thread)
 		QMutexLocker locker(&m_mutex);
-		if (!m_message.text().isEmpty()) {
+		if (messages && !m_message.text().isEmpty()) {
 			painter->drawPixmap(m_local, m_pixmap);
 		}
+		if (m_statusMode.load() && !m_statusPixmap.isNull()) {
+			painter->drawPixmap(statusPos(), m_statusPixmap);
+		}
 	}
+
 	if (m_drawFrameCounter) {
 		QString frame(tr("Frame %1").arg(m_frameCounter));
 		QFontMetrics metrics(m_frameFont);

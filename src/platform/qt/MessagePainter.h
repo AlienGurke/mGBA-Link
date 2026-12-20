@@ -11,6 +11,8 @@
 #include <QStaticText>
 #include <QTimer>
 
+#include <atomic>
+
 namespace QGBA {
 
 class MessagePainter : public QObject {
@@ -20,8 +22,15 @@ public:
 	MessagePainter(QObject* parent = nullptr);
 
 	void resize(const QSize& size, qreal scaleFactor);
-	void paint(QPainter* painter);
+	void paint(QPainter* painter, bool messages = true);
 	void setScaleFactor(qreal factor);
+
+	// mGBA-Link: 3DS battery/WiFi at the top right (mode 0 off, 1 fixed, 2 moving slightly,
+	// 3 moving over a bigger area - kind to OLED screens), and all black while the 3DS is
+	// closed or gone (the game paused)
+	void setLinkStatus(const QString& text, int mode);
+	bool setLinkBlackout(bool on);   // true: changed
+	bool hasLinkOverlay() const { return m_blackout || m_statusMode.load() != 0; }
 
 public slots:
 	void showMessage(const QString& message);
@@ -32,15 +41,22 @@ public slots:
 
 private:
 	void redraw();
+	void redrawStatus();
+	QPoint statusPos() const;
 
 	QMutex m_mutex;
+	QStaticText m_status;
+	std::atomic<int> m_statusMode{0};
+	QPixmap m_statusPixmap;
+	QSizeF m_statusBox;
+	std::atomic<bool> m_blackout{false};
 	QStaticText m_message;
 	qreal m_scaleFactor = 1;
 	uint64_t m_frameCounter;
 	bool m_drawFrameCounter = false;
 
 	QPoint m_local;
-	QSize m_size;   // (mGBA-Link: the messages small, in a box at the bottom left)
+	QSize m_size;   // (mGBA-Link: the messages small, in a box at the top left)
 	QPixmap m_pixmap;
 	QPixmap m_pixmapBuffer;
 

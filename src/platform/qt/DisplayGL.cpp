@@ -169,12 +169,12 @@ void mGLWidget::paintGL() {
 		m_refresh.start(17);
 	}
 
-	if (m_showOSD && m_messagePainter) {
+	if (m_messagePainter && (m_showOSD || m_messagePainter->hasLinkOverlay())) {
 		qreal r = window()->devicePixelRatio();
 		m_paintDev->setDevicePixelRatio(r);
 		m_paintDev->setSize(size() * r);
 		QPainter painter(m_paintDev.get());
-		m_messagePainter->paint(&painter);
+		m_messagePainter->paint(&painter, m_showOSD);
 		painter.end();
 	}
 }
@@ -879,9 +879,9 @@ void PainterGL::performDraw() {
 		m_backend->postFrame(m_backend, m_buffer);
 	}
 	m_backend->drawFrame(m_backend);
-	if (m_showOSD && m_messagePainter && m_paintDev && !glContextHasBug(OpenGLBug::IG4ICD_CRASH)) {
+	if (m_messagePainter && (m_showOSD || m_messagePainter->hasLinkOverlay()) && m_paintDev && !glContextHasBug(OpenGLBug::IG4ICD_CRASH)) {
 		m_painter.begin(m_paintDev.get());
-		m_messagePainter->paint(&m_painter);
+		m_messagePainter->paint(&m_painter, m_showOSD);
 		m_painter.end();
 	}
 }

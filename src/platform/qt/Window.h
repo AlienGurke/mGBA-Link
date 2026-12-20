@@ -212,6 +212,9 @@ private:
 	void linkSpeedTest();
 	void linkSdTest();
 	QString linkStatusText() const;
+	bool linkWindowBig() const;
+	int linkFilterNow() const;
+	void linkSetFilter(int filter);
 	void linkConsoleTick(int state);
 	void linkNote(Link::Note kind, const QString& msg);   // a message unless switched off
 	QList<QPair<QString, const char*>> m_linkActionKeys;
@@ -223,6 +226,8 @@ private:
 	bool m_linkStatusBattery = true;
 	bool m_linkStatusWifi = true;
 	QString m_linkStatusTitle;
+	bool m_linkStatusBigOnly = false;
+	bool m_linkBlackout = true;
 	qint64 m_linkStatusShownMs = 0;
 	uint32_t m_linkStatusConn = 0;
 	int m_linkWarnedAt = 101;

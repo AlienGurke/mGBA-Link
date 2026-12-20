@@ -79,6 +79,13 @@ public slots:
 	virtual void resizeContext() = 0;
 
 	void showMessage(const QString& message);
+	// mGBA-Link: 3DS battery/WiFi at the top right; all black while the 3DS is closed
+	void setLinkStatus(const QString& text, int mode) { m_messagePainter.setLinkStatus(text, mode); }
+	void setLinkBlackout(bool on) {
+		if (m_messagePainter.setLinkBlackout(on)) {
+			forceDraw();
+		}
+	}
 
 protected:
 	virtual void resizeEvent(QResizeEvent*) override;

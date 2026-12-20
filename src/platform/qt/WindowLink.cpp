@@ -8,7 +8,9 @@
 #include "ConfigController.h"
 #include "CoreController.h"
 #include "Display.h"
+#include "GBAApp.h"
 #include "LinkTheme.h"
+#include "ShaderSelector.h"
 #include "ShortcutController.h"
 #include "link/LinkActivity.h"
 #include "link/LinkClient.h"
@@ -19,11 +21,13 @@
 #include "link/LinkSession.h"
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -31,6 +35,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
+#include <QScreen>
 #include <QTableWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -188,7 +193,9 @@ void Window::linkApplySettings() {
 	Link::Mgba::SetPlayTimeSend(linkFlag(m_config, "playtimeSend", true));
 	m_linkPauseOnLoss = linkFlag(m_config, "pauseOnLoss", true);
 	m_linkPauseOnLid = linkFlag(m_config, "pauseOnLid", true);
-	m_linkStatusMode = std::clamp(linkInt(m_config, "statusMode", 0), 0, 7);
+	m_linkStatusMode = std::clamp(linkInt(m_config, "statusMode", 0), 0, 8);
+	m_linkStatusBigOnly = linkFlag(m_config, "statusBigOnly", false);
+	m_linkBlackout = linkFlag(m_config, "blackout", true);
 	m_linkStatusBattery = linkFlag(m_config, "statusBattery", true);
 	m_linkStatusWifi = linkFlag(m_config, "statusWifi", true);
 	// how the data connection sends (the WiFi test finds the best for this 3DS; until then the
@@ -343,11 +350,15 @@ void Window::linkBuildMenu() {
 		m_config->setQtOption("wifiPrio", p, "link");
 	});
 
-	// the picture on the PC: 3DS battery and WiFi
+	// the picture on the PC: a pixel-art filter, 3DS battery and WiFi
 	submenu("menu.pc", "linkPc", "link");
+	submenu("menu.filter", "linkFilter", "linkPc");
+	choice("linkFilter", "linkFilterMode", {{"menu.filter.off", 0}, {"menu.filter.mmpx", 1}, {"menu.filter.xbrz", 2}},
+	       linkFilterNow(), [this](int f) { linkSetFilter(f); });
 	submenu("menu.status", "linkStatus", "linkPc");
 	{
-		QList<QPair<const char*, int>> modes = {{"status.mode.off", 0}, {"status.mode.always", 1}};
+		QList<QPair<const char*, int>> modes = {{"status.mode.off", 0}, {"status.mode.always", 1},
+		                                        {"status.mode.moving", 2}, {"status.mode.wander", 8}};
 		for (int i = 0; i < 5; ++i) {
 			modes.append({"status.mode.every", 3 + i});
 		}
@@ -355,7 +366,6 @@ void Window::linkBuildMenu() {
 			m_linkStatusMode = m;
 			m_linkStatusShownMs = 0;
 			m_config->setQtOption("statusMode", m, "link");
-			updateTitle();
 		});
 		// "every %1 minutes": the number in each one
 		m_linkRelabel.append([this]() {
@@ -369,14 +379,20 @@ void Window::linkBuildMenu() {
 		toggle("status.show.battery", "linkStatusBattery", m_linkStatusBattery, [this](bool on) {
 			m_linkStatusBattery = on;
 			m_config->setQtOption("statusBattery", on, "link");
-			updateTitle();
 		}, "linkStatus");
 		toggle("status.show.wifi", "linkStatusWifi", m_linkStatusWifi, [this](bool on) {
 			m_linkStatusWifi = on;
 			m_config->setQtOption("statusWifi", on, "link");
-			updateTitle();
+		}, "linkStatus");
+		toggle("status.bigonly", "linkStatusBig", m_linkStatusBigOnly, [this](bool on) {
+			m_linkStatusBigOnly = on;
+			m_config->setQtOption("statusBigOnly", on, "link");
 		}, "linkStatus");
 	}
+	toggle("menu.blackout", "linkBlackout", m_linkBlackout, [this](bool on) {
+		m_linkBlackout = on;
+		m_config->setQtOption("blackout", on, "link");
+	}, "linkPc");
 
 	// save backups: how many of the newest, and for how many days played the first one
 	submenu("menu.saves", "linkSaves", "link");
@@ -637,8 +653,75 @@ QString Window::linkStatusText() const {
 	return parts.join("  ·  ");
 }
 
-// the console's state on the PC: battery warnings, the status now and then (or always in the
-// title bar), from the link tick
+// fullscreen, maximised, or at least three quarters of the screen wide or high
+bool Window::linkWindowBig() const {
+	if (isFullScreen() || isMaximized()) {
+		return true;
+	}
+	const QScreen* scr = screen();
+	if (!scr) {
+		return true;
+	}
+	const QRect area = scr->availableGeometry();
+	const QRect mine = frameGeometry();
+	return mine.width() >= area.width() * 3 / 4 || mine.height() >= area.height() * 3 / 4;
+}
+
+// the pixel-art filter: one of our shaders in the shader folder (0 none, 1 MMPX, 2 xBRZ;
+// -1 another shader from the settings)
+int Window::linkFilterNow() const {
+	const QString path = m_config->getOption("shader");
+	if (path.isEmpty()) {
+		return 0;
+	}
+	const QString name = QFileInfo(path).fileName();
+	return name == "mmpx.shader" ? 1 : name == "xbrz.shader" ? 2 : -1;
+}
+
+void Window::linkSetFilter(int f) {
+	if (!m_shaderView || !m_display || !m_display->supportsShaders()) {
+		QMessageBox::information(this, Link::Tr("menu.filter"), Link::Tr("filter.nogl"));
+		const int now = linkFilterNow();
+		for (int i = 0; i < 3; ++i) {
+			if (Action* a = m_actions.getAction(QString("linkFilterMode.%1").arg(i))) {
+				a->setActive(i == now);
+			}
+		}
+		return;
+	}
+	if (f == 0) {
+		m_shaderView->clearShader();
+		return;
+	}
+	// next to mGBA.exe (the data folder may be given relative to the current folder)
+	const QString name = QString("shaders/%1").arg(f == 1 ? "mmpx.shader" : "xbrz.shader");
+	QString path = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(name);
+	if (!QFileInfo(path).isDir()) {
+		path = QDir(GBAApp::dataDir()).absoluteFilePath(name);
+	}
+	if (!QFileInfo(path).isDir()) {
+		QMessageBox::warning(this, Link::Tr("menu.filter"), Link::Tr("filter.missing").arg(QDir::toNativeSeparators(path)));
+		const int now = linkFilterNow();
+		for (int i = 0; i < 3; ++i) {
+			if (Action* a = m_actions.getAction(QString("linkFilterMode.%1").arg(i))) {
+				a->setActive(i == now);
+			}
+		}
+		return;
+	}
+	// the filter works on the game's own pixels: with the OpenGL renderer at a higher
+	// resolution there is nothing left for it to do (and the picture gets huge)
+	const bool hires = m_config->getOption("hwaccelVideo").toInt() != 0 && m_config->getOption("videoScale").toInt() > 1;
+	if (hires && QMessageBox::question(this, Link::Tr("menu.filter"), Link::Tr("filter.hires")) == QMessageBox::Yes) {
+		m_config->setOption("videoScale", 1);
+		m_config->updateOption("videoScale");
+	}
+	m_shaderView->loadShader(path);
+	m_shaderView->refreshShaders();
+}
+
+// the console's state on the PC: battery warnings, the status in the picture, black while it
+// is closed - from the link tick
 void Window::linkConsoleTick(int state) {
 	const auto cs = Link::Get().GetConsoleState();
 	if (state == 2 && cs.battery >= 0) {
@@ -660,24 +743,36 @@ void Window::linkConsoleTick(int state) {
 			}
 		}
 	}
-	// always: in the title bar (updated when it changes)
-	const QString status = m_linkStatusMode == 1 ? linkStatusText() : QString();
-	if (status != m_linkStatusTitle) {
-		m_linkStatusTitle = status;
-		updateTitle();
-	}
-	// briefly every few minutes (and after each connect)
-	if (m_linkStatusMode >= 3 && state == 2 && cs.known) {
+	// battery/WiFi at the top right of the picture: always (fixed or slowly moving, kind to
+	// OLED screens) or for a few seconds every 5..60 minutes (and after each connect)
+	int shown = 0;
+	if (state == 2 && cs.known) {
 		const qint64 now = QDateTime::currentMSecsSinceEpoch();
 		const uint32_t conn = Link::Mgba::ConnectionCount();
-		const qint64 every = (qint64) kStatusMinutes[std::clamp(m_linkStatusMode - 3, 0, 4)] * 60000;
-		if (conn != m_linkStatusConn || now - m_linkStatusShownMs >= every) {
-			m_linkStatusConn = conn;
-			m_linkStatusShownMs = now;
-			const QString text = linkStatusText();
-			if (!text.isEmpty() && m_controller && m_display) {
-				m_display->showMessage(text);
+		if (m_linkStatusMode == 1 || m_linkStatusMode == 2) {
+			shown = m_linkStatusMode;
+		} else if (m_linkStatusMode == 8) {
+			shown = 3;
+		} else if (m_linkStatusMode >= 3) {
+			const qint64 every = (qint64) kStatusMinutes[std::clamp(m_linkStatusMode - 3, 0, 4)] * 60000;
+			if (conn != m_linkStatusConn || now - m_linkStatusShownMs >= every) {
+				m_linkStatusConn = conn;
+				m_linkStatusShownMs = now;
+			}
+			if (now - m_linkStatusShownMs < 6000) {
+				shown = 2;
 			}
 		}
+	}
+	// only in fullscreen or a big window (setting): in a small one it covers the game
+	if (shown && m_linkStatusBigOnly && !linkWindowBig()) {
+		shown = 0;
+	}
+	if (m_display) {
+		const QString text = shown && m_controller ? linkStatusText() : QString();
+		m_display->setLinkStatus(text, text.isEmpty() ? 0 : shown);
+		// closed (or gone) while it plays the game here: paused, and black if wanted
+		m_display->setLinkBlackout(m_linkBlackout && m_controller && m_controller->isPaused() &&
+		                           (m_linkPausedByLid || m_linkPausedByLoss));
 	}
 }
