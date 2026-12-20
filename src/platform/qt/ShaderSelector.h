@@ -30,11 +30,11 @@ public:
 public slots:
 	void refreshShaders();
 	void clear();
+	void loadShader(const QString& path);   // (mGBA-Link: public for the pixel filter menu)
+	void clearShader();
 
 private slots:
 	void selectShader();
-	void loadShader(const QString& path);
-	void clearShader();
 	void buttonPressed(QAbstractButton*);
 
 signals:
