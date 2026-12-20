@@ -49,11 +49,12 @@ uint64_t mSDLAudioTakeConsumed(int* rate, unsigned* calls) {
 bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext) {
 #if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
 	// mGBA-Link: WASAPI (Windows' own sound system, woken by the sound card for every piece)
-	// instead of DirectSound. SDL's DirectSound output looks every 1 ms where the sound card's
-	// play position is and fills the piece after it; when the position moves in bigger steps
-	// than a piece (sound devices that work in 20 ms or larger steps) it skipped pieces - they
-	// played old sound again (constant crackle) and the card got only ~45100 instead of 48000
-	// samples a second, so the emulation slowed to 56 frames/s (log 21.12. 00:21).
+	// instead of DirectSound. SDL's DirectSound output looks every 1 ms where the write position
+	// is and fills the piece after it, without noting which one it filled last; when the
+	// position moved past two piece borders between two looks, one piece kept its sound from
+	// 85 ms before (constant crackle) and the card got only ~45100 instead of 48000 samples a
+	// second, so the emulation slowed to 56 frames/s (log 21.12. 00:21). WASAPI is woken by the
+	// sound card for every piece and never plays old sound again.
 	// DirectSound stays as the fallback if WASAPI does not open.
 	static int ownDriverState = -1;   // -1 not decided, 0 the user set SDL_AUDIODRIVER, 1 ours
 	static bool wasapiFailed = false;
@@ -62,7 +63,7 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 	}
 	bool ownDriver = ownDriverState == 1 && !wasapiFailed;
 	if (ownDriverState == 1) {
-		_putenv_s("SDL_AUDIODRIVER", wasapiFailed ? "directsound" : "wasapi");
+		_putenv_s("SDL_AUDIODRIVER", wasapiFailed ? "directsound" : "wasapi,directsound");
 	}
 #endif
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
@@ -70,6 +71,10 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 		if (ownDriver) {
 			wasapiFailed = true;
 			_putenv_s("SDL_AUDIODRIVER", "directsound");
+			if (!getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES")) {
+				// (DirectSound: bigger pieces, so a big step of the play position skips none)
+				_putenv_s("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "1024");
+			}
 			if (SDL_InitSubSystem(SDL_INIT_AUDIO) >= 0) {
 				goto audioReady;
 			}
@@ -97,6 +102,9 @@ audioReady:
 		SDL_QuitSubSystem(SDL_INIT_AUDIO);
 		wasapiFailed = true;
 		_putenv_s("SDL_AUDIODRIVER", "directsound");
+		if (!getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES")) {
+			_putenv_s("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "1024");
+		}
 		if (SDL_InitSubSystem(SDL_INIT_AUDIO) >= 0) {
 			context->deviceId = SDL_OpenAudioDevice(0, 0, &context->desiredSpec, &context->obtainedSpec, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
 		}
@@ -112,8 +120,7 @@ audioReady:
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 	{
 		const char* drv = SDL_GetCurrentAudioDriver();
-		snprintf(_driverInfo, sizeof(_driverInfo), "%s, %d Hz, %d samples a piece", drv ? drv : "?",
-		         context->obtainedSpec.freq, (int) context->obtainedSpec.samples);
+		snprintf(_driverInfo, sizeof(_driverInfo), "output %s", drv ? drv : "?");
 	}
 #endif
 	context->core = 0;
@@ -122,6 +129,22 @@ audioReady:
 		context->core = threadContext->core;
 		context->sync = &threadContext->impl->sync;
 
+		// mGBA-Link: the sound rates right away, not only in the first callback - before, what the
+		// game made until then was made for 96000 Hz and played at 48000 (a glitch at the start)
+		if (context->core && context->sync) {
+			double faux = context->sync->fpsTarget > 0 ? GBAAudioCalculateRatio(1, context->sync->fpsTarget, 1) : 1;
+			int32_t clk = context->core->frequency(context->core);
+			blip_t* l = context->core->getAudioChannel(context->core, 0);
+			blip_t* r = context->core->getAudioChannel(context->core, 1);
+			mCoreSyncLockAudio(context->sync);
+			if (l) {
+				blip_set_rates(l, clk, context->obtainedSpec.freq * faux);
+			}
+			if (r) {
+				blip_set_rates(r, clk, context->obtainedSpec.freq * faux);
+			}
+			mCoreSyncUnlockAudio(context->sync);
+		}
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 		SDL_PauseAudioDevice(context->deviceId, 0);
 #else
@@ -206,6 +229,19 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	}
 	_lastFull = available >= len;
 	if (available < len) {
-		memset(((short*) data) + audioContext->obtainedSpec.channels * available, 0, (len - available) * audioContext->obtainedSpec.channels * sizeof(short));
+		// mGBA-Link: too little sound - fade the last value out instead of a jump to 0 (a click)
+		short* out = (short*) data;
+		int ch = audioContext->obtainedSpec.channels;
+		int l = available ? out[(available - 1) * ch] : 0;
+		int r = (available && ch == 2) ? out[(available - 1) * ch + 1] : 0;
+		int n = len - available;
+		int i;
+		for (i = 0; i < n; ++i) {
+			int k = n - 1 - i;
+			out[(available + i) * ch] = (short) (l * k / n);
+			if (ch == 2) {
+				out[(available + i) * ch + 1] = (short) (r * k / n);
+			}
+		}
 	}
 }

@@ -116,14 +116,6 @@ void raisePriority()
     if (done) return;
     done = true;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-    // the Windows timer at 1 ms for this program (other waits in it, e.g. the sound output's,
-    // then wake on time too)
-    static bool timerSet = false;
-    if (!timerSet)
-    {
-        timerSet = true;
-        timeBeginPeriod(1);
-    }
     struct PowerThrottlingState
     {
         ULONG Version, ControlMask, StateMask;

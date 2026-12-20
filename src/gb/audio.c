@@ -814,10 +814,12 @@ static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 	mCoreSyncLockAudio(audio->p->sync);
 	unsigned produced;
 	int i;
+	// mGBA-Link: as in GBA audio.c - with "sync to audio" the batch is never cut off
+	const size_t cap = (audio->p && audio->p->sync && audio->p->sync->audioWait) ? audio->samples + 0x800 : audio->samples;
 	for (i = 0; i < GB_MAX_SAMPLES; ++i) {
 		int16_t sampleLeft = audio->currentSamples[i].left;
 		int16_t sampleRight = audio->currentSamples[i].right;
-		if ((size_t) blip_samples_avail(audio->left) < audio->samples) {
+		if ((size_t) blip_samples_avail(audio->left) < cap) {
 			blip_add_delta(audio->left, audio->clock, sampleLeft - audio->lastLeft);
 			blip_add_delta(audio->right, audio->clock, sampleRight - audio->lastRight);
 			audio->lastLeft = sampleLeft;

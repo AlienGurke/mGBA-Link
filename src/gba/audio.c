@@ -489,10 +489,14 @@ static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 	mCoreSyncLockAudio(audio->p->sync);
 	unsigned produced;
 	int i;
+	// mGBA-Link: with "sync to audio" the emulation waits after this batch anyway (below), so
+	// the batch is never cut off - before, samples past the limit were dropped and the wave
+	// jumped (a click) whenever the buffer was full. The blip buffer has room for 0x4000.
+	const size_t cap = (audio->p->sync && audio->p->sync->audioWait) ? audio->samples + 0x800 : audio->samples;
 	for (i = 0; i < samples; ++i) {
 		int16_t sampleLeft = audio->currentSamples[i].left;
 		int16_t sampleRight = audio->currentSamples[i].right;
-		if ((size_t) blip_samples_avail(audio->psg.left) < audio->samples) {
+		if ((size_t) blip_samples_avail(audio->psg.left) < cap) {
 			blip_add_delta(audio->psg.left, audio->clock, sampleLeft - audio->lastLeft);
 			blip_add_delta(audio->psg.right, audio->clock, sampleRight - audio->lastRight);
 			audio->lastLeft = sampleLeft;
