@@ -137,6 +137,13 @@ protected:
 	virtual void dragEnterEvent(QDragEnterEvent*) override;
 	virtual void dropEvent(QDropEvent*) override;
 	virtual void mouseDoubleClickEvent(QMouseEvent*) override;
+#if defined(Q_OS_WIN)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	virtual bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
+#else
+	virtual bool nativeEvent(const QByteArray& eventType, void* message, long* result) override;
+#endif
+#endif
 
 private slots:
 	void gameStarted();
@@ -148,6 +155,7 @@ private slots:
 	void reloadAudioDriver();
 	void reloadDisplayDriver();
 	void attachDisplay();
+	void linkFullScreenFrame(bool fullScreen);
 	void changeRenderer();
 
 	void tryMakePortable();

@@ -24,6 +24,9 @@
 #include "link/LinkSession.h"
 
 #include <QApplication>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -872,3 +875,69 @@ void Window::linkConsoleTick(int state) {
 		                           (m_linkPausedByLid || m_linkPausedByLoss));
 	}
 }
+
+// Full screen keeps a 1-pixel window border (Window::enterFullScreen), so Windows keeps
+// composing the desktop: without it the window went straight to the screen and G-Sync / VRR
+// took over - on the OLED the picture then looked brighter, with more contrast. Windows 11
+// draws that border white; here it gets no color and no rounded corners (DWM), back to normal
+// when leaving full screen. (Windows 10 ignores both.)
+void Window::linkFullScreenFrame(bool fullScreen) {
+#ifdef Q_OS_WIN
+	typedef HRESULT(WINAPI * SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+	static SetAttr setAttr = [] {
+		HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+		return dwm ? (SetAttr)(void*) GetProcAddress(dwm, "DwmSetWindowAttribute") : (SetAttr) nullptr;
+	}();
+	if (!setAttr) {
+		return;
+	}
+	HWND hwnd = reinterpret_cast<HWND>(winId());
+	// DWMWA_WINDOW_CORNER_PREFERENCE 33: 1 = do not round, 0 = default
+	DWORD corner = fullScreen ? 1 : 0;
+	setAttr(hwnd, 33, &corner, sizeof(corner));
+	// DWMWA_BORDER_COLOR 34: 0xFFFFFFFE = no border color, 0xFFFFFFFF = default
+	DWORD color = fullScreen ? 0xFFFFFFFEu : 0xFFFFFFFFu;
+	if (FAILED(setAttr(hwnd, 34, &color, sizeof(color))) && fullScreen) {
+		DWORD black = 0x00000000u;
+		setAttr(hwnd, 34, &black, sizeof(black));
+	}
+#else
+	Q_UNUSED(fullScreen);
+#endif
+}
+
+#ifdef Q_OS_WIN
+// The 1-pixel border in full screen: paint it black ourselves (Windows would draw it in the
+// window frame color, white) - also where DWM has no border color (Windows 10)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+bool Window::nativeEvent(const QByteArray& eventType, void* message, qintptr* result) {
+#else
+bool Window::nativeEvent(const QByteArray& eventType, void* message, long* result) {
+#endif
+	MSG* msg = static_cast<MSG*>(message);
+	if (msg && msg->message == WM_NCPAINT && isFullScreen()) {
+		HDC dc = GetWindowDC(msg->hwnd);
+		if (dc) {
+			RECT r;
+			GetWindowRect(msg->hwnd, &r);
+			OffsetRect(&r, -r.left, -r.top);
+			HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+			FrameRect(dc, &r, black);
+			ReleaseDC(msg->hwnd, dc);
+		}
+		if (result) {
+			*result = 0;
+		}
+		return true;
+	}
+	if (msg && msg->message == WM_NCACTIVATE && isFullScreen()) {
+		// (lParam -1: Windows changes the active state without painting the frame again)
+		LRESULT r = DefWindowProcW(msg->hwnd, WM_NCACTIVATE, msg->wParam, -1);
+		if (result) {
+			*result = r;
+		}
+		return true;
+	}
+	return QMainWindow::nativeEvent(eventType, message, result);
+}
+#endif

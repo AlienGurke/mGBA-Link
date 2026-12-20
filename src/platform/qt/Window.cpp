@@ -700,13 +700,6 @@ void Window::keyPressEvent(QKeyEvent* event) {
 	}
 	GBAKey key = m_inputController.mapKeyboard(event->key());
 	if (key == GBA_KEY_NONE) {
-		if (event->key() == Qt::Key_F && event->modifiers() == Qt::NoModifier) {
-			// mGBA-Link: F for full screen too (besides Alt+Enter and a double click; Esc leaves
-			// it), as long as F is not one of the game's buttons
-			toggleFullScreen();
-			event->accept();
-			return;
-		}
 		QWidget::keyPressEvent(event);
 		return;
 	}
@@ -904,6 +897,9 @@ void Window::enterFullScreen() {
 	}
 #endif
 	showFullScreen();
+#ifdef Q_OS_WIN
+	linkFullScreenFrame(true);
+#endif
 #ifndef Q_OS_MAC
 	if (m_controller && !m_controller->isPaused()) {
 		menuBar()->hide();
@@ -917,6 +913,9 @@ void Window::exitFullScreen() {
 	}
 	centralWidget()->unsetCursor();
 	menuBar()->show();
+#ifdef Q_OS_WIN
+	linkFullScreenFrame(false);
+#endif
 	showNormal();
 }
 
@@ -1740,7 +1739,8 @@ void Window::setupMenu(QMenuBar* menubar) {
 	m_actions.addSeparator("quickLoad");
 	m_actions.addSeparator("quickSave");
 
-	Action* undoLoadState = addGameAction(tr("Undo load state"), "undoLoadState", &CoreController::loadBackupState, "quickLoad", QKeySequence("F11"));
+	// mGBA-Link: F11 is full screen (as in melonDS-Link and Azahar-Link); this one is in the menu
+	Action* undoLoadState = addGameAction(tr("Undo load state"), "undoLoadState", &CoreController::loadBackupState, "quickLoad");
 	m_nonMpActions.append(undoLoadState);
 
 	Action* undoSaveState = addGameAction(tr("Undo save state"), "undoSaveState", &CoreController::saveBackupState, "quickSave", QKeySequence("Shift+F11"));
@@ -1899,12 +1899,8 @@ void Window::setupMenu(QMenuBar* menubar) {
 		}
 		m_frameSizes[i] = setSize;
 	}
-	QKeySequence fullscreenKeys;
-#ifdef Q_OS_WIN
-	fullscreenKeys = QKeySequence("Alt+Return");
-#else
-	fullscreenKeys = QKeySequence("Ctrl+F");
-#endif
+	// mGBA-Link: F11 as in melonDS-Link and Azahar-Link (Esc leaves it)
+	QKeySequence fullscreenKeys = QKeySequence(Qt::Key_F11);
 	m_actions.addAction(tr("Toggle fullscreen"), "fullscreen", this, &Window::toggleFullScreen, "frame", fullscreenKeys);
 
 	ConfigOption* lockAspectRatio = m_config->addOption("lockAspectRatio");
