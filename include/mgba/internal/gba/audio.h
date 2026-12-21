@@ -329,6 +329,11 @@ struct GBAAudioMixer {
 	uint32_t offValue;
 
 	float outA, outB;      // this sample (in units of the game's 8-bit buffer)
+	// for the log: one-sample spikes in the HQ part and in the PSG part (a click's shape),
+	// how many of them right after the frame's mixing (vblank), and the last values to look at
+	uint32_t pulses[3];
+	uint32_t sinceVblank;
+	float pulseHist[2][3];
 	float psgVol[5];       // the PSG channels' smoothed volumes, the noise bit (HQ sound)
 };
 

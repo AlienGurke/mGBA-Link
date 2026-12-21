@@ -270,8 +270,11 @@ std::atomic<uint32_t> hqEvents[7];
 std::mutex restartLock;
 int32_t restartCopy[4][5];
 uint32_t restartCopyCount = 0;
-void SetHqEvents(const uint32_t* events, int count, const int32_t (*restarts)[5], uint32_t restartCount)
+std::atomic<uint32_t> hqPulses[3];
+void SetHqEvents(const uint32_t* events, int count, const int32_t (*restarts)[5], uint32_t restartCount, const uint32_t* pulses)
 {
+    if (pulses)
+        for (int i = 0; i < 3; ++i) hqPulses[i] = pulses[i];
     for (int i = 0; i < count && i < 7; ++i) hqEvents[i] = events[i];
     if (restarts)
     {
@@ -319,7 +322,7 @@ std::string TakeStats()
         s = stats;
         stats = Stats{};
     }
-    char hq[700];
+    char hq[900];
     const uint32_t hf = hqFrames.exchange(0), ha = hqActiveFrames.exchange(0);
     static uint32_t lastUnderflows = 0;
     const uint32_t uf = hqUnderflows.load();
@@ -361,12 +364,27 @@ std::string TakeStats()
             }
         }
     }
+    {
+        static uint32_t lastP[3] = {};
+        uint32_t d[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            const uint32_t v = hqPulses[i].load();
+            d[i] = v >= lastP[i] ? v - lastP[i] : v;
+            lastP[i] = v;
+        }
+        if (hqEnabled && (d[0] || d[1]))
+        {
+            const size_t used = strlen(hq);
+            snprintf(hq + used, sizeof(hq) - used, ", one-sample spikes: HQ part %u, PSG part %u (%u right after the frame's mixing)", d[0], d[1], d[2]);
+        }
+    }
     if (const char* why = hqOffWhy.load())
     {
         const size_t used = strlen(hq);
         snprintf(hq + used, sizeof(hq) - used, ", off for this game: %s 0x%X", why, hqOffValue.load());
     }
-    char line[1400];
+    char line[1600];
     if (!s.frames)
     {
         if (!s.gaps) return {};

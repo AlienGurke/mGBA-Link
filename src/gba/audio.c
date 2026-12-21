@@ -484,6 +484,26 @@ void GBAAudioSample(struct GBAAudio* audio, int32_t timestamp) {
 				right += audio->chBRight ? b : 0;
 			}
 			const float scale = audio->masterVolume * 3 / 16.f;
+			{
+				// (the log: a spike of one sample in either part)
+				struct GBAAudioMixer* m = audio->mixer;
+				const float parts[2] = { (left + right) * scale, (float) (sampleLeft + sampleRight) };
+				int c;
+				for (c = 0; c < 2; ++c) {
+					float* h = m->pulseHist[c];
+					h[0] = h[1];
+					h[1] = h[2];
+					h[2] = parts[c];
+					const float spike = fabsf(2 * h[1] - h[0] - h[2]);
+					if (spike > 800 && fabsf(h[2] - h[0]) * 4 < spike) {
+						++m->pulses[c];
+						if (m->sinceVblank < 8) {
+							++m->pulses[2];
+						}
+					}
+				}
+				++m->sinceVblank;
+			}
 			int32_t l = sampleLeft + (int32_t) lrintf(left * scale);
 			int32_t r = sampleRight + (int32_t) lrintf(right * scale);
 			sampleLeft = l > 32767 ? 32767 : l < -32768 ? -32768 : l;

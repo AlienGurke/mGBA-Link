@@ -537,6 +537,7 @@ static void _mp2kVblank(struct GBAAudioMixer* mixer) {
 		mixer->out[w][1] = seg[n][1];
 	}
 	mixer->outWrite += whole;
+	mixer->sinceVblank = 0;
 	mixer->active = true;
 	audio->externalMixing = true;
 }
