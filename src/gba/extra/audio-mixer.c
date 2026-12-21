@@ -28,8 +28,9 @@
  * cubic interpolation between their samples, and the engine's reverb. The PSG channels
  * (square waves, noise) are not touched.
  *
- * Anything this does not know (compressed or reversed samples, a changed engine) switches it
- * off for the game: then the game's own sound plays, as without HQ sound. */
+ * Compressed (Game Freak DPCM, the Pokémon cries) and reversed samples are played as the
+ * engine plays them. Anything this does not know (another instrument type, a changed engine)
+ * switches it off for the game: then the game's own sound plays, as without HQ sound. */
 
 static bool _hqEnabled = false;
 
@@ -60,7 +61,13 @@ enum {
 	HQ_SC_CURRENT = 0x28,
 	HQ_SF_ON = 0xC7,
 	HQ_TYPE_FIXED = 0x08,
+	HQ_TYPE_REVERSE = 0x10,
+	HQ_TYPE_COMPRESSED = 0x20,
 };
+
+// Game Freak's DPCM (the engine's gDeltaEncodingTable): 64 samples in 33 bytes - the first
+// sample as it is, then 63 steps of 4 bits (the second byte's low half, then high/low halves)
+static const int8_t _dpcmDelta[16] = { 0, 1, 4, 9, 16, 25, 36, 49, -64, -49, -36, -25, -16, -9, -4, -1 };
 
 static void _mp2kInit(void* cpu, struct mCPUComponent* component);
 static void _mp2kDeinit(struct mCPUComponent* component);
@@ -105,6 +112,7 @@ static void _mp2kInit(void* cpu, struct mCPUComponent* component) {
 	mixer->fifoMp2k[0] = false;
 	mixer->fifoMp2k[1] = false;
 	mixer->underflows = 0;
+	mixer->offWhy = NULL;
 	mixer->unsupported = false;
 	mixer->active = false;
 	_reset(mixer);
@@ -118,6 +126,7 @@ static bool _mp2kEngage(struct GBAAudioMixer* mixer, uint32_t address) {
 	if (address != mixer->contextAddress) {
 		mixer->contextAddress = address;
 		mixer->unsupported = false;
+		mixer->offWhy = NULL;
 		_reset(mixer);
 	}
 	return true;
@@ -169,6 +178,8 @@ static uint32_t _u32(const uint8_t* p) {
 static void _unsupported(struct GBAAudioMixer* mixer, const char* why, uint32_t value) {
 	if (!mixer->unsupported) {
 		mLOG(GBA_AUDIO, INFO, "HQ sound off for this game: %s (0x%08X)", why, value);
+		mixer->offWhy = why;
+		mixer->offValue = value;
 	}
 	mixer->unsupported = true;
 	mixer->active = false;
@@ -215,10 +226,13 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 			continue;
 		}
 		uint8_t type = sc[HQ_SC_TYPE];
-		if (type & ~HQ_TYPE_FIXED) {
+		if (type & ~(HQ_TYPE_FIXED | HQ_TYPE_REVERSE | HQ_TYPE_COMPRESSED)) {
 			_unsupported(mixer, "instrument type", type);
 			return -1;
 		}
+		// reversed / compressed: the engine keeps its position differently there (an index,
+		// counted from the end) - such notes are followed by their start only
+		const bool special = (type & (HQ_TYPE_REVERSE | HQ_TYPE_COMPRESSED)) != 0;
 		uint32_t wave = _u32(sc + HQ_SC_WAVE);
 		uint32_t current = _u32(sc + HQ_SC_CURRENT);
 		float volA = sc[HQ_SC_ENV_RIGHT] / 256.f;
@@ -230,13 +244,15 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 			return -1;
 		}
 		uint32_t size = _u32(header + 12);
-		uint32_t gamePos = current - (wave + 16);
+		const bool dpcm = (type & HQ_TYPE_COMPRESSED) && (header[0] | (header[1] << 8)) != 0;
+		uint32_t gamePos = special ? 0 : current - (wave + 16);
 
 		// a new note: another sample, or the game's position went back (not by a loop)
-		bool fresh = !ch->playing || ch->stopping || !ch->seen || ch->wave != wave;
+		bool fresh = !ch->playing || ch->stopping || !ch->seen || ch->wave != wave || ch->dpcm != dpcm ||
+		             ch->reverse != ((type & HQ_TYPE_REVERSE) != 0);
 		bool joined = !ch->playing && !ch->seen;   // not seen before: maybe long playing already
 		uint32_t perFrame = (uint32_t) (rate * perVblank / pcmFreq) + 2;
-		if (!fresh) {
+		if (!fresh && !special) {
 			if (gamePos < ch->gamePos) {
 				// back: a loop (from near the end to the loop start), else started again
 				bool wrapped = ch->loop && ch->gamePos + 2 * perFrame >= ch->size && gamePos >= ch->loopStart;
@@ -251,7 +267,8 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 				mixer->tail[i].fade = 1;   // (the length is set when rendering)
 			}
 			uint16_t waveStatus = header[2] | (header[3] << 8);
-			const uint8_t* data = _host(gba, wave + 16, size);
+			const uint32_t bytes = dpcm ? (size + 63) / 64 * 33 : size;
+			const uint8_t* data = _host(gba, wave + 16, bytes);
 			if (!data || size == 0) {
 				_unsupported(mixer, "wave data not in memory", wave);
 				return -1;
@@ -264,10 +281,16 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 			if (ch->loopStart >= size) {
 				ch->loop = false;
 			}
+			ch->reverse = (type & HQ_TYPE_REVERSE) != 0;
+			ch->dpcm = dpcm;
+			ch->dpcmBlock = -1;
+			if (ch->reverse) {
+				ch->loop = false;   // (the engine does not loop reversed samples)
+			}
 			// a note started since the last look begins at its start; one that was already
 			// playing when we started looking (HQ sound switched on, a state loaded) where the
 			// game is
-			ch->pos = joined && gamePos > 2 * perFrame && gamePos < size ? gamePos : 0;
+			ch->pos = !special && joined && gamePos > 2 * perFrame && gamePos < size ? gamePos : 0;
 			ch->playing = true;
 			ch->stopping = false;
 			// starts at its volume right away (a ramp from 0 would soften drums)
@@ -283,7 +306,7 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 	return 1;
 }
 
-static inline float _sample(const struct GBAAudioHQChannel* ch, int32_t index) {
+static inline float _sample(struct GBAAudioHQChannel* ch, int32_t index) {
 	if (index < 0) {
 		index = 0;
 	}
@@ -294,7 +317,29 @@ static inline float _sample(const struct GBAAudioHQChannel* ch, int32_t index) {
 		uint32_t loopLength = ch->size - ch->loopStart;
 		index = ch->loopStart + (int32_t) ((index - ch->loopStart) % loopLength);
 	}
-	return ch->data[index];
+	if (ch->reverse) {
+		index = (int32_t) ch->size - 1 - index;
+	}
+	if (!ch->dpcm) {
+		return ch->data[index];
+	}
+	int32_t block = index >> 6;
+	if (block != ch->dpcmBlock) {
+		const uint8_t* b = (const uint8_t*) ch->data + block * 33;
+		int8_t acc = (int8_t) b[0];
+		ch->dpcmBuf[0] = acc;
+		acc += _dpcmDelta[b[1] & 0xF];
+		ch->dpcmBuf[1] = acc;
+		int j, h;
+		for (j = 2, h = 2; j < 64; j += 2, ++h) {
+			acc += _dpcmDelta[b[h] >> 4];
+			ch->dpcmBuf[j] = acc;
+			acc += _dpcmDelta[b[h] & 0xF];
+			ch->dpcmBuf[j + 1] = acc;
+		}
+		ch->dpcmBlock = block;
+	}
+	return ch->dpcmBuf[index & 63];
 }
 
 // mixes one frame of output (length samples) into the newest history slot

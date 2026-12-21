@@ -281,6 +281,10 @@ struct GBAAudioHQChannel {
 	bool seen;             // the game had it on at the last look
 	bool stopping;         // the game stopped it: fade out within this frame
 	int fade;              // (as the tail of a replaced note: samples left to fade out)
+	bool reverse;          // played from its end to its start (m4a "reverse" voices)
+	bool dpcm;             // Game Freak's compressed samples (Pokémon cries): blocks of 33 bytes
+	int32_t dpcmBlock;     // the block decoded into dpcmBuf (-1: none)
+	int8_t dpcmBuf[64];
 };
 
 struct GBAAudioMixer {
@@ -313,6 +317,8 @@ struct GBAAudioMixer {
 	float out[GBA_HQ_RING][2];
 	uint32_t outWrite, outRead;
 	uint32_t underflows;   // a sample was due but none was mixed yet (for the log)
+	const char* offWhy;    // why HQ sound is off for this game (for the log), or NULL
+	uint32_t offValue;
 
 	float outA, outB;      // this sample (in units of the game's 8-bit buffer)
 };

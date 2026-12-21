@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <mutex>
+#include <cstring>
 #include <thread>
 
 #ifdef _WIN32
@@ -143,8 +144,12 @@ void raisePriority()
 
 void SetEnabled(bool on) { enabled = on; }
 
-void SetHqSound(bool on, bool active, uint32_t underflowsTotal)
+std::atomic<const char*> hqOffWhy{nullptr};
+std::atomic<uint32_t> hqOffValue{0};
+void SetHqSound(bool on, bool active, uint32_t underflowsTotal, const char* offWhy, uint32_t offValue)
 {
+    hqOffWhy = offWhy;
+    hqOffValue = offValue;
     hqUnderflows = underflowsTotal;
     hqEnabled = on;
     ++hqFrames;
@@ -296,7 +301,7 @@ std::string TakeStats()
         s = stats;
         stats = Stats{};
     }
-    char hq[160];
+    char hq[260];
     const uint32_t hf = hqFrames.exchange(0), ha = hqActiveFrames.exchange(0);
     static uint32_t lastUnderflows = 0;
     const uint32_t uf = hqUnderflows.load();
@@ -305,6 +310,11 @@ std::string TakeStats()
     snprintf(hq, sizeof(hq), "; HQ sound %s%s, its samples late %u times", hqEnabled ? "on" : "off",
              hqEnabled ? (ha == 0 ? " (not in use: the game's own sound)" : ha < hf ? " (in use part of the time)" : " (in use)") : "",
              newUnderflows);
+    if (const char* why = hqOffWhy.load())
+    {
+        const size_t used = strlen(hq);
+        snprintf(hq + used, sizeof(hq) - used, ", off for this game: %s 0x%X", why, hqOffValue.load());
+    }
     char line[760];
     if (!s.frames)
     {

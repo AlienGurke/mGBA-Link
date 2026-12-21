@@ -27,7 +27,7 @@ bool Enabled();
 void FrameDone(bool active, double fill, double buffer, double fps, unsigned gaps);
 
 // HQ sound (MP2K mixer) in use this frame - for the log line
-void SetHqSound(bool enabled, bool active, uint32_t underflowsTotal);
+void SetHqSound(bool enabled, bool active, uint32_t underflowsTotal, const char* offWhy = nullptr, uint32_t offValue = 0);
 
 // the sound card took this many samples (at its rate) in so many calls - for the log
 void AddConsumed(uint64_t samples, int rate, unsigned calls, const char* driverInfo);

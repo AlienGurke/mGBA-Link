@@ -1330,7 +1330,9 @@ void CoreController::finishFrame() {
 		if (core->platform(core) == mPLATFORM_GBA) {
 			const GBA* gba = static_cast<const GBA*>(core->board);
 			Link::FramePacer::SetHqSound(GBAAudioMixerHQ(), gba->audio.externalMixing,
-			                             gba->audio.mixer ? gba->audio.mixer->underflows : 0);
+			                             gba->audio.mixer ? gba->audio.mixer->underflows : 0,
+			                             gba->audio.mixer ? gba->audio.mixer->offWhy : nullptr,
+			                             gba->audio.mixer ? gba->audio.mixer->offValue : 0);
 		}
 #endif
 		Link::FramePacer::FrameDone(active, left ? (double) blip_samples_avail(left) : 0.0,
