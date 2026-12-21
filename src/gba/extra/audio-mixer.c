@@ -356,6 +356,41 @@ static inline float _sample(struct GBAAudioHQChannel* ch, int32_t index) {
 	return ch->dpcmBuf[index & 63];
 }
 
+// the sample's value at pos for one output sample that covers step input samples: cubic
+// (Catmull-Rom) between the samples when it moves by at most one per output sample; when it
+// moves faster (a high note, a sample made at a high rate - hi-hats, cymbals) the mean of the
+// input samples it passes - read only at single points, the samples it skips folded back as
+// harsh noise, many one-sample spikes (log 21.12. 02:45)
+static inline float _value(struct GBAAudioHQChannel* ch, double pos, double step) {
+	int32_t index = (int32_t) pos;
+	if (step <= 1.0) {
+		float t = (float) (pos - index);
+		float p0 = _sample(ch, index - 1);
+		float p1 = _sample(ch, index);
+		float p2 = _sample(ch, index + 1);
+		float p3 = _sample(ch, index + 2);
+		return p1 + 0.5f * t * (p2 - p0 + t * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + t * (3.f * (p1 - p2) + p3 - p0)));
+	}
+	// the span [pos - step/2, pos + step/2) of the linear interpolation, in whole samples plus
+	// the two partial ends
+	double a = pos - step * 0.5, b = pos + step * 0.5;
+	int32_t ia = (int32_t) floor(a), ib = (int32_t) floor(b);
+	if (ib - ia > 64) {
+		ib = ia + 64;
+		b = ib;
+	}
+	double sum = 0;
+	int32_t k;
+	for (k = ia; k <= ib; ++k) {
+		double lo = k > a ? k : a;
+		double hi = k + 1 < b ? k + 1 : b;
+		if (hi > lo) {
+			sum += _sample(ch, k) * (hi - lo);
+		}
+	}
+	return (float) (sum / (b - a));
+}
+
 // mixes one frame of output (length samples) into the newest history slot
 static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int period) {
 	struct GBA* gba = mixer->p->p;
@@ -412,12 +447,7 @@ static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int per
 			if (!t->loop && (uint32_t) index >= t->size) {
 				break;
 			}
-			float tt = (float) (pos - index);
-			float p0 = _sample(t, index - 1);
-			float p1 = _sample(t, index);
-			float p2 = _sample(t, index + 1);
-			float p3 = _sample(t, index + 2);
-			float v = p1 + 0.5f * tt * (p2 - p0 + tt * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + tt * (3.f * (p1 - p2) + p3 - p0)));
+			float v = _value(t, pos, step);
 			float g = 1.f - (float) n / fadeLength;
 			out[n][0] += v * t->volA * g;
 			out[n][1] += v * t->volB * g;
@@ -455,16 +485,10 @@ static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int per
 		int n;
 		for (n = 0; n < length; ++n) {
 			int32_t index = (int32_t) pos;
-			float t = (float) (pos - index);
 			if (!ch->loop && (uint32_t) index >= ch->size) {
 				break;
 			}
-			// cubic (Catmull-Rom) between the samples
-			float p0 = _sample(ch, index - 1);
-			float p1 = _sample(ch, index);
-			float p2 = _sample(ch, index + 1);
-			float p3 = _sample(ch, index + 2);
-			float v = p1 + 0.5f * t * (p2 - p0 + t * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + t * (3.f * (p1 - p2) + p3 - p0)));
+			float v = _value(ch, pos, step);
 			out[n][0] += v * volA;
 			out[n][1] += v * volB;
 			volA += dA;
