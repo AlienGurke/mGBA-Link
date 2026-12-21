@@ -412,10 +412,29 @@ void GBAAudioSample(struct GBAAudio* audio, int32_t timestamp) {
 		int16_t sampleLeft = 0;
 		int16_t sampleRight = 0;
 		int psgShift = 4 - audio->volume;
-		GBAudioRun(&audio->psg, sample * audio->sampleInterval + audio->lastSample, 0xF);
-		GBAudioSamplePSG(&audio->psg, &sampleLeft, &sampleRight);
-		sampleLeft >>= psgShift;
-		sampleRight >>= psgShift;
+		if (audio->externalMixing) {
+			// mGBA-Link HQ sound: the PSG (square, wave, noise) taken 8 times per sample and
+			// averaged - a square wave read only at the sample times has its edges moved to the
+			// sample grid, which mirrors its overtones into wrong, quiet tones (a faint whistle
+			// / grain, audible when only few instruments play)
+			int32_t from = (sample - 1) * audio->sampleInterval + audio->lastSample;
+			int sumLeft = 0, sumRight = 0;
+			int k;
+			for (k = 1; k <= 8; ++k) {
+				int16_t l = 0, r = 0;
+				GBAudioRun(&audio->psg, from + (audio->sampleInterval * k) / 8, 0xF);
+				GBAudioSamplePSG(&audio->psg, &l, &r);
+				sumLeft += l;
+				sumRight += r;
+			}
+			sampleLeft = (int16_t) ((sumLeft / 8) >> psgShift);
+			sampleRight = (int16_t) ((sumRight / 8) >> psgShift);
+		} else {
+			GBAudioRun(&audio->psg, sample * audio->sampleInterval + audio->lastSample, 0xF);
+			GBAudioSamplePSG(&audio->psg, &sampleLeft, &sampleRight);
+			sampleLeft >>= psgShift;
+			sampleRight >>= psgShift;
+		}
 
 		if (audio->mixer) {
 			audio->mixer->step(audio->mixer);
