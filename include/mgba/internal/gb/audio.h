@@ -247,6 +247,7 @@ void GBAudioRun(struct GBAudio* audio, int32_t timestamp, int channels);
 void GBAudioUpdateFrame(struct GBAudio* audio);
 
 void GBAudioSamplePSG(struct GBAudio* audio, int16_t* left, int16_t* right);
+void GBAudioSamplePSGSmooth(struct GBAudio* audio, float* left, float* right, float* vol, float k);
 
 struct GBSerializedPSGState;
 void GBAudioPSGSerialize(const struct GBAudio* audio, struct GBSerializedPSGState* state, uint32_t* flagsOut);

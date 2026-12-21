@@ -412,23 +412,26 @@ void GBAAudioSample(struct GBAAudio* audio, int32_t timestamp) {
 		int16_t sampleLeft = 0;
 		int16_t sampleRight = 0;
 		int psgShift = 4 - audio->volume;
-		if (audio->externalMixing) {
+		if (audio->externalMixing && audio->mixer) {
 			// mGBA-Link HQ sound: the PSG (square, wave, noise) taken 8 times per sample and
 			// averaged - a square wave read only at the sample times has its edges moved to the
-			// sample grid, which mirrors its overtones into wrong, quiet tones (a faint whistle
-			// / grain, audible when only few instruments play)
+			// sample grid, which mirrors its overtones into wrong, quiet tones; and each
+			// channel's volume changes (note on / off, envelope steps) smoothed within ~0.7 ms:
+			// they jumped in one sample, a faint tick at the notes of the square / noise
+			// channels, heard most where only few instruments play (click WAVs 21.12. 02:14)
 			int32_t from = (sample - 1) * audio->sampleInterval + audio->lastSample;
-			int sumLeft = 0, sumRight = 0;
-			int k;
-			for (k = 1; k <= 8; ++k) {
-				int16_t l = 0, r = 0;
-				GBAudioRun(&audio->psg, from + (audio->sampleInterval * k) / 8, 0xF);
-				GBAudioSamplePSG(&audio->psg, &l, &r);
+			const float k = 1.f - expf(-(float) audio->sampleInterval / 8.f / (GBA_ARM7TDMI_FREQUENCY * 0.0007f));
+			float sumLeft = 0, sumRight = 0;
+			int k8;
+			for (k8 = 1; k8 <= 8; ++k8) {
+				float l = 0, r = 0;
+				GBAudioRun(&audio->psg, from + (audio->sampleInterval * k8) / 8, 0xF);
+				GBAudioSamplePSGSmooth(&audio->psg, &l, &r, audio->mixer->psgVol, k);
 				sumLeft += l;
 				sumRight += r;
 			}
-			sampleLeft = (int16_t) ((sumLeft / 8) >> psgShift);
-			sampleRight = (int16_t) ((sumRight / 8) >> psgShift);
+			sampleLeft = (int16_t) lrintf(sumLeft / 8 / (1 << psgShift));
+			sampleRight = (int16_t) lrintf(sumRight / 8 / (1 << psgShift));
 		} else {
 			GBAudioRun(&audio->psg, sample * audio->sampleInterval + audio->lastSample, 0xF);
 			GBAudioSamplePSG(&audio->psg, &sampleLeft, &sampleRight);

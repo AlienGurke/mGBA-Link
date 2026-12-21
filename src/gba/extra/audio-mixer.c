@@ -113,6 +113,7 @@ static void _mp2kInit(void* cpu, struct mCPUComponent* component) {
 	mixer->fifoMp2k[1] = false;
 	mixer->underflows = 0;
 	mixer->offWhy = NULL;
+	memset(mixer->psgVol, 0, sizeof(mixer->psgVol));
 	mixer->unsupported = false;
 	mixer->active = false;
 	_reset(mixer);

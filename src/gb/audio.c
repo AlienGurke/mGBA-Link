@@ -777,6 +777,59 @@ void GBAudioSamplePSG(struct GBAudio* audio, int16_t* left, int16_t* right) {
 	*right = sampleRight * (1 + audio->volumeRight);
 }
 
+// mGBA-Link HQ sound (GBA): the PSG as GBAudioSamplePSG, but each channel's envelope volume
+// follows a smoothed copy (vol[0..3], k per call; vol[4] the noise channel's last bit) - a note starting, stopping or the envelope
+// stepping no longer jumps in one sample (a tick), the waveform's own edges stay as they are
+void GBAudioSamplePSGSmooth(struct GBAudio* audio, float* left, float* right, float* vol, float k) {
+	float sampleLeft = 0;
+	float sampleRight = 0;
+	float target, level;
+
+	target = audio->playingCh1 ? audio->ch1.envelope.currentVolume : 0;
+	vol[0] += (target - vol[0]) * k;
+	level = _squareChannelDuty[audio->ch1.envelope.duty][audio->ch1.index] * vol[0];
+	if (!audio->forceDisableCh[0]) {
+		sampleLeft += audio->ch1Left ? level : 0;
+		sampleRight += audio->ch1Right ? level : 0;
+	}
+
+	target = audio->playingCh2 ? audio->ch2.envelope.currentVolume : 0;
+	vol[1] += (target - vol[1]) * k;
+	level = _squareChannelDuty[audio->ch2.envelope.duty][audio->ch2.index] * vol[1];
+	if (!audio->forceDisableCh[1]) {
+		sampleLeft += audio->ch2Left ? level : 0;
+		sampleRight += audio->ch2Right ? level : 0;
+	}
+
+	// the wave channel has no envelope (its volume is set by the game): as it is, but its
+	// start and end smoothed too
+	target = audio->playingCh3 ? 1.f : 0.f;
+	vol[2] += (target - vol[2]) * k;
+	level = audio->ch3.sample * vol[2];
+	if (!audio->forceDisableCh[2]) {
+		sampleLeft += audio->ch3Left ? level : 0;
+		sampleRight += audio->ch3Right ? level : 0;
+	}
+
+	sampleLeft *= 8;
+	sampleRight *= 8;
+
+	target = audio->playingCh4 ? audio->ch4.envelope.currentVolume : 0;
+	vol[3] += (target - vol[3]) * k;
+	// (the noise bit: from the sample while the volume is above 0, else the last one - vol[4])
+	if (audio->ch4.envelope.currentVolume > 0) {
+		vol[4] = audio->ch4.sample > 0 ? 1.f : 0.f;
+	}
+	level = 8.f * vol[4] * vol[3];
+	if (!audio->forceDisableCh[3]) {
+		sampleLeft += audio->ch4Left ? level : 0;
+		sampleRight += audio->ch4Right ? level : 0;
+	}
+
+	*left = sampleLeft * (1 + audio->volumeLeft);
+	*right = sampleRight * (1 + audio->volumeRight);
+}
+
 void GBAudioSample(struct GBAudio* audio, int32_t timestamp) {
 	int interval = SAMPLE_INTERVAL * audio->timingFactor;
 	timestamp -= audio->lastSample;

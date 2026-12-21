@@ -329,6 +329,7 @@ struct GBAAudioMixer {
 	uint32_t offValue;
 
 	float outA, outB;      // this sample (in units of the game's 8-bit buffer)
+	float psgVol[5];       // the PSG channels' smoothed volumes, the noise bit (HQ sound)
 };
 
 
