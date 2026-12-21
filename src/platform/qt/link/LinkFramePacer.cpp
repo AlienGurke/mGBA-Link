@@ -266,6 +266,12 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
     stats.targetShare = st.targetShare;
 }
 
+std::atomic<uint32_t> hqEvents[7];
+void SetHqEvents(const uint32_t* events, int count)
+{
+    for (int i = 0; i < count && i < 7; ++i) hqEvents[i] = events[i];
+}
+
 std::atomic<uint64_t> consumedSamples{0};
 std::atomic<unsigned> consumedCalls{0};
 std::atomic<int> consumedRate{0};
@@ -301,7 +307,7 @@ std::string TakeStats()
         s = stats;
         stats = Stats{};
     }
-    char hq[260];
+    char hq[420];
     const uint32_t hf = hqFrames.exchange(0), ha = hqActiveFrames.exchange(0);
     static uint32_t lastUnderflows = 0;
     const uint32_t uf = hqUnderflows.load();
@@ -310,12 +316,32 @@ std::string TakeStats()
     snprintf(hq, sizeof(hq), "; HQ sound %s%s, its samples late %u times", hqEnabled ? "on" : "off",
              hqEnabled ? (ha == 0 ? " (not in use: the game's own sound)" : ha < hf ? " (in use part of the time)" : " (in use)") : "",
              newUnderflows);
+    {
+        static uint32_t last[7] = {};
+        uint32_t d[7];
+        bool any = false;
+        for (int i = 0; i < 7; ++i)
+        {
+            const uint32_t v = hqEvents[i].load();
+            d[i] = v >= last[i] ? v - last[i] : v;
+            last[i] = v;
+            any = any || d[i];
+        }
+        if (any && hqEnabled)
+        {
+            const size_t used = strlen(hq);
+            snprintf(hq + used, sizeof(hq) - used,
+                     ", notes: %u new, %u other sample, %u restarted (back) %u (jump), %u replaced while sounding, "
+                     "stopped %u faded %u to the end",
+                     d[0], d[1], d[2], d[3], d[4], d[5], d[6]);
+        }
+    }
     if (const char* why = hqOffWhy.load())
     {
         const size_t used = strlen(hq);
         snprintf(hq + used, sizeof(hq) - used, ", off for this game: %s 0x%X", why, hqOffValue.load());
     }
-    char line[760];
+    char line[1100];
     if (!s.frames)
     {
         if (!s.gaps) return {};

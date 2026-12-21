@@ -317,6 +317,10 @@ struct GBAAudioMixer {
 	float out[GBA_HQ_RING][2];
 	uint32_t outWrite, outRead;
 	uint32_t underflows;   // a sample was due but none was mixed yet (for the log)
+	// for the log: how notes started / ended (new on a channel, another sample, restarted by
+	// the position going back, by the position jumping ahead, replaced while sounding, faded
+	// out when stopped, played to their end when stopped)
+	uint32_t events[7];
 	const char* offWhy;    // why HQ sound is off for this game (for the log), or NULL
 	uint32_t offValue;
 

@@ -50,6 +50,8 @@ void mSDLResumeAudio(struct mSDLAudio* context);
 unsigned mSDLAudioTakeGaps(void);
 uint64_t mSDLAudioTakeConsumed(int* rate, unsigned* calls);
 const char* mSDLAudioDriverInfo(void);
+unsigned mSDLAudioTakeClicks(int* biggest);
+bool mSDLAudioClickSnapshot(int16_t* out, size_t frames, unsigned* rate);
 
 CXX_GUARD_END
 

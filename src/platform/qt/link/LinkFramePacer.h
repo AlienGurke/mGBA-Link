@@ -32,6 +32,9 @@ void SetHqSound(bool enabled, bool active, uint32_t underflowsTotal, const char*
 // the sound card took this many samples (at its rate) in so many calls - for the log
 void AddConsumed(uint64_t samples, int rate, unsigned calls, const char* driverInfo);
 
+// the HQ mixer's note counters (GBAAudioMixer::events, totals) - for the log
+void SetHqEvents(const uint32_t* events, int count);
+
 // for the log (every 10 s, with the frame line): "" when nothing to say
 std::string TakeStats();
 

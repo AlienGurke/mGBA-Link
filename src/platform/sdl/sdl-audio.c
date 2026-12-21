@@ -33,6 +33,78 @@ static uint64_t _consumed;
 static int _deviceRate;
 static unsigned _calls;
 static char _driverInfo[96];
+
+// mGBA-Link: a click check on what goes to the sound card, and the last 4 s of it, so a click
+// can be saved as a WAV for a closer look (Debug folder)
+#define CLICK_RING (48000 * 4)
+static int16_t _clickRing[CLICK_RING][2];
+static uint64_t _ringPos;        // frames written so far
+static uint64_t _clickAt;        // the frame of a click not saved yet (0: none)
+static unsigned _clickCount;
+static int _clickMax;
+static float _d2avg[2];
+static int _hist[2][2];
+
+static void _clickCheck(const short* out, int frames, int ch) {
+	int i;
+	for (i = 0; i < frames; ++i) {
+		int c;
+		for (c = 0; c < 2; ++c) {
+			int x = out[i * ch + (ch == 2 ? c : 0)];
+			int d2 = x - 2 * _hist[c][1] + _hist[c][0];
+			if (d2 < 0) {
+				d2 = -d2;
+			}
+			// a jump far bigger than the music around it right now
+			if (d2 > 600 && d2 > 12.f * _d2avg[c] + 200) {
+				++_clickCount;
+				if (d2 > _clickMax) {
+					_clickMax = d2;
+				}
+				if (!_clickAt) {
+					_clickAt = _ringPos + 1;
+				}
+			}
+			_d2avg[c] += (d2 - _d2avg[c]) * 0.002f;
+			_hist[c][0] = _hist[c][1];
+			_hist[c][1] = x;
+			_clickRing[_ringPos % CLICK_RING][c] = (int16_t) x;
+		}
+		++_ringPos;
+	}
+}
+
+unsigned mSDLAudioTakeClicks(int* biggest) {
+	if (biggest) {
+		*biggest = __atomic_exchange_n(&_clickMax, 0, __ATOMIC_RELAXED);
+	}
+	return __atomic_exchange_n(&_clickCount, 0, __ATOMIC_RELAXED);
+}
+
+// 2 s around the first click not saved yet (1 s before, 1 s after), once that second is there
+bool mSDLAudioClickSnapshot(int16_t* out, size_t frames, unsigned* rate) {
+	uint64_t at = __atomic_load_n(&_clickAt, __ATOMIC_ACQUIRE);
+	uint64_t pos = __atomic_load_n(&_ringPos, __ATOMIC_ACQUIRE);
+	if (!at || frames > CLICK_RING / 2 || pos < at + frames / 2) {
+		return false;
+	}
+	if (pos - (at - 1) > CLICK_RING - frames) {
+		// too old already
+		__atomic_store_n(&_clickAt, 0, __ATOMIC_RELEASE);
+		return false;
+	}
+	uint64_t start = at - 1 >= frames / 2 ? at - 1 - frames / 2 : 0;
+	size_t i;
+	for (i = 0; i < frames; ++i) {
+		out[i * 2] = _clickRing[(start + i) % CLICK_RING][0];
+		out[i * 2 + 1] = _clickRing[(start + i) % CLICK_RING][1];
+	}
+	if (rate) {
+		*rate = (unsigned) _deviceRate;
+	}
+	__atomic_store_n(&_clickAt, 0, __ATOMIC_RELEASE);
+	return true;
+}
 const char* mSDLAudioDriverInfo(void) {
 	return _driverInfo;
 }
@@ -244,4 +316,5 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 			}
 		}
 	}
+	_clickCheck((const short*) data, len, audioContext->obtainedSpec.channels);
 }

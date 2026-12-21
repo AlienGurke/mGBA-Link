@@ -257,12 +257,19 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 				// back: a loop (from near the end to the loop start), else started again
 				bool wrapped = ch->loop && ch->gamePos + 2 * perFrame >= ch->size && gamePos >= ch->loopStart;
 				fresh = !wrapped;
+				if (fresh) {
+					++mixer->events[2];
+				}
 			} else if (gamePos - ch->gamePos > 3 * perFrame) {
 				fresh = true;
+				++mixer->events[3];
 			}
+		} else if (fresh) {
+			++mixer->events[ch->playing && !ch->stopping && ch->seen ? 1 : 0];
 		}
 		if (fresh) {
 			if (ch->playing && !ch->stopping && ch->volA + ch->volB > 0.004f) {
+				++mixer->events[4];
 				mixer->tail[i] = *ch;
 				mixer->tail[i].fade = 1;   // (the length is set when rendering)
 			}
@@ -464,6 +471,9 @@ static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int per
 		ch->volA = targetA;
 		ch->volB = targetB;
 		if ((ch->stopping && !ranOut) || (!ch->loop && ch->pos >= ch->size)) {
+			if (ch->stopping) {
+				++mixer->events[ranOut ? 6 : 5];
+			}
 			ch->playing = false;
 			ch->stopping = false;
 		}

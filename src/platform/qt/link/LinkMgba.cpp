@@ -2,6 +2,13 @@
 // Copyright mGBA-Link contributors, GPL-3.0-or-later (see README).
 
 #include "LinkMgba.h"
+#ifdef BUILD_SDL
+#include "platform/sdl/sdl-audio.h"
+#endif
+#include <ctime>
+#include <filesystem>
+#include <thread>
+#include <vector>
 #include "LinkFramePacer.h"
 
 #include <atomic>
@@ -239,6 +246,53 @@ int64_t nowUs()
     using namespace std::chrono;
     return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
 }
+#ifdef BUILD_SDL
+// clicks the check on the way to the sound card found (sdl-audio.c): count them in the log and
+// save the first few as WAV files (1 s before, 1 s after) in Debug/sound-clicks
+void soundClickCheck()
+{
+    int biggest = 0;
+    const unsigned clicks = mSDLAudioTakeClicks(&biggest);
+    static int saved = 0;
+    std::vector<int16_t> pcm(48000 * 2 * 2);
+    unsigned rate = 48000;
+    const bool have = saved < 10 && mSDLAudioClickSnapshot(pcm.data(), 96000 > pcm.size() / 2 ? pcm.size() / 2 : 96000, &rate);
+    if (clicks)
+    {
+        char line[200];
+        snprintf(line, sizeof(line), "sound: the click check found %u jumps (biggest %d)%s", clicks, biggest,
+                 have ? " - the first one saved in Debug/sound-clicks" : "");
+        Session::Log(line);
+    }
+    if (!have) return;
+    ++saved;
+    const std::string dir = Session::DebugDir() + "/sound-clicks";
+    std::thread([pcm = std::move(pcm), rate, dir]() {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::u8path(dir), ec);
+        char name[64];
+        const std::time_t t = std::time(nullptr);
+        std::tm tmv{};
+#ifdef _WIN32
+        localtime_s(&tmv, &t);
+#else
+        localtime_r(&t, &tmv);
+#endif
+        std::strftime(name, sizeof(name), "/click-%Y%m%d-%H%M%S.wav", &tmv);
+        std::FILE* f = std::fopen((dir + name).c_str(), "wb");
+        if (!f) return;
+        const uint32_t frames = (uint32_t) (pcm.size() / 2), bytes = frames * 4;
+        auto w32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+        auto w16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+        std::fwrite("RIFF", 1, 4, f); w32(36 + bytes); std::fwrite("WAVEfmt ", 1, 8, f);
+        w32(16); w16(1); w16(2); w32(rate ? rate : 48000); w32((rate ? rate : 48000) * 4); w16(4); w16(16);
+        std::fwrite("data", 1, 4, f); w32(bytes);
+        std::fwrite(pcm.data(), 2, pcm.size(), f);
+        std::fclose(f);
+    }).detach();
+}
+#endif
+
 void emuFrameDone(int64_t now)
 {
     EmuStats& e = g_emu;
@@ -267,6 +321,9 @@ void emuFrameDone(int64_t now)
     // the sound and the frame timer over the same time (LinkFramePacer)
     const std::string pace = FramePacer::TakeStats();
     if (!pace.empty()) Session::Log(pace);
+#ifdef BUILD_SDL
+    soundClickCheck();
+#endif
     e = EmuStats{};
     e.since = now;
     e.lastFrameUs = now;
