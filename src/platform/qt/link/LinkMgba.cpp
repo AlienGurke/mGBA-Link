@@ -256,7 +256,9 @@ void soundClickCheck()
     static int saved = 0;
     std::vector<int16_t> pcm(48000 * 2 * 2);
     unsigned rate = 48000;
-    const bool have = saved < 10 && mSDLAudioClickSnapshot(pcm.data(), 96000 > pcm.size() / 2 ? pcm.size() / 2 : 96000, &rate);
+    // (WAVs only while looking into clicks: off now, the counts stay in the log)
+    constexpr int kMaxSaved = 0;
+    const bool have = saved < kMaxSaved && mSDLAudioClickSnapshot(pcm.data(), 96000 > pcm.size() / 2 ? pcm.size() / 2 : 96000, &rate);
     if (clicks)
     {
         char line[200];
