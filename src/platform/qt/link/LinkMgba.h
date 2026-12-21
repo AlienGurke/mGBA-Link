@@ -97,6 +97,7 @@ bool TakeResumeRequest();
 bool TakeScreenshotRequest();
 bool MenuPause();          // its menu is open and its setting says: pause meanwhile
 bool LidClosed();          // closed (awake)
+bool FastForwardMute();    // its setting: no sound while fast forwarding
 void SetStatusText(const QString& text);   // the line on the 3DS (in the background)
 QString Tr3DS(const char* key);            // a text in the 3DS's language
 

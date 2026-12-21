@@ -1381,6 +1381,11 @@ void CoreController::updateFastForward() {
 		if (m_fastForwardMute >= 0) {
 			m_threadContext.core->opts.mute = m_fastForwardMute || m_mute;
 		}
+		// mGBA-Link: the 3DS setting "sound while fast forwarding" off - silent while fast
+		// forwarding from the 3DS (as in melonDS-Link and Azahar-Link)
+		if (m_linkFastForward && Link::Mgba::FastForwardMute()) {
+			m_threadContext.core->opts.mute = true;
+		}
 		setSync(false);
 
 		// If we aren't holding the fast forward button

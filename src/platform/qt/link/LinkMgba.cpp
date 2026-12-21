@@ -218,6 +218,7 @@ bool TakeResumeRequest() { return Get().TakeResumeRequest(); }
 bool TakeScreenshotRequest() { return Get().TakeScreenshotRequest(); }
 bool MenuPause() { return Get().GetState() == State::Connected && Get().menuPause.load(); }
 bool LidClosed() { return Get().GetState() == State::Connected && Get().GetConsoleState().lidClosed; }
+bool FastForwardMute() { return Get().GetState() == State::Connected && Get().ffMute.load(); }
 
 void SetStatusText(const QString& text)
 {
