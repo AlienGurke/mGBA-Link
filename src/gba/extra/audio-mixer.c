@@ -259,6 +259,12 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 				fresh = !wrapped;
 				if (fresh) {
 					++mixer->events[2];
+					int32_t* r = mixer->restartInfo[mixer->restartInfoCount++ & 3];
+					r[0] = i;
+					r[1] = (int32_t) ch->gamePos;
+					r[2] = (int32_t) gamePos;
+					r[3] = (int32_t) ch->size;
+					r[4] = ch->loop ? (int32_t) ch->loopStart : -1;
 				}
 			} else if (gamePos - ch->gamePos > 3 * perFrame) {
 				fresh = true;

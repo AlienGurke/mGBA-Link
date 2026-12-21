@@ -33,7 +33,7 @@ void SetHqSound(bool enabled, bool active, uint32_t underflowsTotal, const char*
 void AddConsumed(uint64_t samples, int rate, unsigned calls, const char* driverInfo);
 
 // the HQ mixer's note counters (GBAAudioMixer::events, totals) - for the log
-void SetHqEvents(const uint32_t* events, int count);
+void SetHqEvents(const uint32_t* events, int count, const int32_t (*restarts)[5] = nullptr, uint32_t restartCount = 0);
 
 // for the log (every 10 s, with the frame line): "" when nothing to say
 std::string TakeStats();

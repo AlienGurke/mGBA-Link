@@ -1334,7 +1334,7 @@ void CoreController::finishFrame() {
 			                             gba->audio.mixer ? gba->audio.mixer->offWhy : nullptr,
 			                             gba->audio.mixer ? gba->audio.mixer->offValue : 0);
 			if (gba->audio.mixer) {
-				Link::FramePacer::SetHqEvents(gba->audio.mixer->events, 7);
+				Link::FramePacer::SetHqEvents(gba->audio.mixer->events, 7, gba->audio.mixer->restartInfo, gba->audio.mixer->restartInfoCount);
 			}
 		}
 #endif

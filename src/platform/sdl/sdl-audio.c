@@ -34,9 +34,9 @@ static int _deviceRate;
 static unsigned _calls;
 static char _driverInfo[96];
 
-// mGBA-Link: a click check on what goes to the sound card, and the last 4 s of it, so a click
+// mGBA-Link: a click check on what goes to the sound card, and the last 16 s of it, so a click
 // can be saved as a WAV for a closer look (Debug folder)
-#define CLICK_RING (48000 * 4)
+#define CLICK_RING (48000 * 16)
 static int16_t _clickRing[CLICK_RING][2];
 static uint64_t _ringPos;        // frames written so far
 static uint64_t _clickAt;        // the frame of a click not saved yet (0: none)

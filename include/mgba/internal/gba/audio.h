@@ -321,6 +321,10 @@ struct GBAAudioMixer {
 	// the position going back, by the position jumping ahead, replaced while sounding, faded
 	// out when stopped, played to their end when stopped)
 	uint32_t events[7];
+	// the last notes taken as restarted because the game's position went back (for the log):
+	// channel, old and new position, sample size, loop start (or -1 without a loop)
+	int32_t restartInfo[4][5];
+	uint32_t restartInfoCount;
 	const char* offWhy;    // why HQ sound is off for this game (for the log), or NULL
 	uint32_t offValue;
 

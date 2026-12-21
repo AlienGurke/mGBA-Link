@@ -267,9 +267,21 @@ void FrameDone(bool active, double fill, double buffer, double fps, unsigned gap
 }
 
 std::atomic<uint32_t> hqEvents[7];
-void SetHqEvents(const uint32_t* events, int count)
+std::mutex restartLock;
+int32_t restartCopy[4][5];
+uint32_t restartCopyCount = 0;
+void SetHqEvents(const uint32_t* events, int count, const int32_t (*restarts)[5], uint32_t restartCount)
 {
     for (int i = 0; i < count && i < 7; ++i) hqEvents[i] = events[i];
+    if (restarts)
+    {
+        std::lock_guard<std::mutex> l(restartLock);
+        if (restartCount != restartCopyCount)
+        {
+            memcpy(restartCopy, restarts, sizeof(restartCopy));
+            restartCopyCount = restartCount;
+        }
+    }
 }
 
 std::atomic<uint64_t> consumedSamples{0};
@@ -307,7 +319,7 @@ std::string TakeStats()
         s = stats;
         stats = Stats{};
     }
-    char hq[420];
+    char hq[700];
     const uint32_t hf = hqFrames.exchange(0), ha = hqActiveFrames.exchange(0);
     static uint32_t lastUnderflows = 0;
     const uint32_t uf = hqUnderflows.load();
@@ -334,6 +346,19 @@ std::string TakeStats()
                      ", notes: %u new, %u other sample, %u restarted (back) %u (jump), %u replaced while sounding, "
                      "stopped %u faded %u to the end",
                      d[0], d[1], d[2], d[3], d[4], d[5], d[6]);
+            if (d[2])
+            {
+                std::lock_guard<std::mutex> l(restartLock);
+                const uint32_t n = std::min<uint32_t>(4, restartCopyCount);
+                for (uint32_t k = 0; k < n; ++k)
+                {
+                    const int32_t* r = restartCopy[(restartCopyCount - 1 - k) & 3];
+                    const size_t u = strlen(hq);
+                    snprintf(hq + u, sizeof(hq) - u, "%s ch%d %d->%d of %d loop %d", k ? "," : " (last:", r[0], r[1], r[2], r[3], r[4]);
+                }
+                const size_t u = strlen(hq);
+                if (n) snprintf(hq + u, sizeof(hq) - u, ")");
+            }
         }
     }
     if (const char* why = hqOffWhy.load())
@@ -341,7 +366,7 @@ std::string TakeStats()
         const size_t used = strlen(hq);
         snprintf(hq + used, sizeof(hq) - used, ", off for this game: %s 0x%X", why, hqOffValue.load());
     }
-    char line[1100];
+    char line[1400];
     if (!s.frames)
     {
         if (!s.gaps) return {};
