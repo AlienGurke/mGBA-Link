@@ -635,7 +635,7 @@ static void _GBACoreReset(struct mCore* core) {
 	// mGBA-Link: always there - it only takes over the sound with HQ sound switched on
 	// (GBAAudioMixerSetHQ) and for games with the MP2K engine
 	if (!gbacore->audioMixer) {
-		gbacore->audioMixer = malloc(sizeof(*gbacore->audioMixer));
+		gbacore->audioMixer = calloc(1, sizeof(*gbacore->audioMixer));
 		GBAAudioMixerCreate(gbacore->audioMixer);
 		((struct ARMCore*) core->cpu)->components[CPU_COMPONENT_AUDIO_MIXER] = &gbacore->audioMixer->d;
 		ARMHotplugAttach(core->cpu, CPU_COMPONENT_AUDIO_MIXER);

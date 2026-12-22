@@ -48,6 +48,15 @@ void mSDLResumeAudio(struct mSDLAudio* context);
 
 // mGBA-Link: how often the sound ran dry while playing (a crackle each), since the last call
 unsigned mSDLAudioTakeGaps(void);
+
+// mGBA-Link: shortens sound at the same pitch (fast forward): `in` (stereo) goes in, up to
+// `outFrames` come out, how many is returned; `restart`: begin anew. Called by the sound thread.
+typedef int (*mSDLAudioStretcher)(const int16_t* in, int inFrames, int16_t* out, int outFrames, int rate, bool restart);
+void mSDLAudioSetStretcher(mSDLAudioStretcher);
+bool mSDLAudioCanStretch(void);
+
+// mGBA-Link (Windows): DirectSound instead of WASAPI; takes effect with the next mSDLInitAudio
+void mSDLAudioPreferDirectSound(bool);
 uint64_t mSDLAudioTakeConsumed(int* rate, unsigned* calls);
 const char* mSDLAudioDriverInfo(void);
 unsigned mSDLAudioTakeClicks(int* biggest);

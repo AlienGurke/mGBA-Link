@@ -226,6 +226,12 @@ private:
 	int linkFilterNow() const;
 	void linkSetFilter(int filter);
 	void linkConsoleTick(int state);
+	// the game's clock (3DS Link > Clock): a time jump in days
+	int m_linkJumpDays = 0;
+	void linkSetJump(int days);
+	bool linkJumpNeutralForConnect();
+	QString linkJumpText(int days) const;
+	void linkDiscordGame();                               // the game that started, for Discord
 	void linkNote(Link::Note kind, const QString& msg);   // a message unless switched off
 	QList<QPair<QString, const char*>> m_linkActionKeys;
 	QList<QPair<QString, const char*>> m_linkMenuKeys;

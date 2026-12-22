@@ -868,7 +868,7 @@ static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 	unsigned produced;
 	int i;
 	// mGBA-Link: as in GBA audio.c - with "sync to audio" the batch is never cut off
-	const size_t cap = (audio->p && audio->p->sync && audio->p->sync->audioWait) ? audio->samples + 0x800 : audio->samples;
+	const size_t cap = mCoreSyncAudioLimit(audio->p ? audio->p->sync : NULL, audio->samples);
 	for (i = 0; i < GB_MAX_SAMPLES; ++i) {
 		int16_t sampleLeft = audio->currentSamples[i].left;
 		int16_t sampleRight = audio->currentSamples[i].right;
@@ -891,7 +891,7 @@ static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 
 	produced = blip_samples_avail(audio->left);
 	bool wait = produced >= audio->samples;
-	if (!mCoreSyncProduceAudio(audio->p->sync, audio->left, audio->samples)) {
+	if (!mCoreSyncProduceAudio(audio->p->sync, audio->left, mCoreSyncAudioTarget(audio->p->sync, audio->samples))) {
 		// Interrupted
 		audio->p->earlyExit = true;
 	}

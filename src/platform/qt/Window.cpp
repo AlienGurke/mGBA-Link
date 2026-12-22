@@ -16,6 +16,7 @@
 #include <QInputDialog>
 #include <QPainter>
 #include <QScreen>
+#include <QTimer>
 #include <QWindow>
 
 #ifdef Q_OS_WIN
@@ -65,6 +66,7 @@
 #include "ShaderSelector.h"
 #include "ShortcutController.h"
 #include "LinkTheme.h"
+#include "link/LinkDiscord.h"
 #include "link/LinkMgba.h"
 #include "link/LinkClient.h"
 #include "link/LinkLang.h"
@@ -78,9 +80,6 @@
 #include "link/LinkFramePacer.h"
 #include "VideoView.h"
 
-#ifdef USE_DISCORD_RPC
-#include "DiscordCoordinator.h"
-#endif
 
 #include <mgba/core/version.h>
 #include <mgba/core/cheats.h>
@@ -1014,7 +1013,7 @@ void Window::gameStarted() {
 #endif
 
 #ifdef USE_DISCORD_RPC
-	DiscordCoordinator::gameStarted(m_controller);
+	linkDiscordGame();
 #endif
 }
 
@@ -1068,7 +1067,9 @@ void Window::gameStopped() {
 #endif
 
 #ifdef USE_DISCORD_RPC
-	DiscordCoordinator::gameStopped();
+	if (m_playerId == 0) {
+		Link::Discord::GameStopped();
+	}
 #endif
 
 	emit paused(false);
@@ -1328,7 +1329,16 @@ void Window::linkSetup() {
 	const QVariant autoconnect = m_config->getQtOption("autoconnect", "link");
 	const QStringList hosts = linkStartHosts();
 	if ((autoconnect.isNull() || autoconnect.toBool()) && !hosts.isEmpty()) {
-		Link::Mgba::Connect(hosts.first(), hosts);
+		if (m_linkJumpDays == 0) {
+			Link::Mgba::Connect(hosts.first(), hosts);
+		} else {
+			// (a time jump is on: asked once the window is there)
+			QTimer::singleShot(1000, this, [this, hosts]() {
+				if (Link::Mgba::State() == 0 && linkJumpNeutralForConnect()) {
+					Link::Mgba::Connect(hosts.first(), hosts);
+				}
+			});
+		}
 	}
 }
 
@@ -1365,6 +1375,9 @@ void Window::linkConnect() {
 	const QString host = QInputDialog::getText(this, QStringLiteral("mGBA-Link"), Link::Mgba::Tr("connect.prompt"),
 	                                           QLineEdit::Normal, last, &ok).trimmed();
 	if (!ok || host.isEmpty()) {
+		return;
+	}
+	if (!linkJumpNeutralForConnect()) {
 		return;
 	}
 	linkRememberHost(host);
@@ -1431,6 +1444,9 @@ void Window::linkTick() {
 	}
 	linkConsoleTick(state);
 	linkGames(state);
+#ifdef USE_DISCORD_RPC
+	Link::Discord::Tick();
+#endif
 }
 
 // the game running here: its ROM name without extension ("" = none)

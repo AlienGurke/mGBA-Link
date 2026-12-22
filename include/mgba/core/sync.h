@@ -24,6 +24,13 @@ struct mCoreSync {
 	Mutex audioBufferMutex;
 
 	float fpsTarget;
+
+	// mGBA-Link: fast forward with the sound at its normal pitch - how many times faster (0:
+	// off) and the frames per second of normal speed. The sound is then made as at normal
+	// speed, so there is this many times more of it, and the sound output shortens it.
+	// (both under audioBufferMutex)
+	float audioStretch;
+	float audioFps;
 };
 
 void mCoreSyncPostFrame(struct mCoreSync* sync);
@@ -37,6 +44,11 @@ bool mCoreSyncProduceAudio(struct mCoreSync* sync, const struct blip_t*, size_t 
 void mCoreSyncLockAudio(struct mCoreSync* sync);
 void mCoreSyncUnlockAudio(struct mCoreSync* sync);
 void mCoreSyncConsumeAudio(struct mCoreSync* sync);
+
+// mGBA-Link: how much sound the emulation makes ahead before it waits (with `samples` as the
+// setting says), and the most the buffer may hold - more of both while fast forward is stretched
+size_t mCoreSyncAudioTarget(const struct mCoreSync* sync, size_t samples);
+size_t mCoreSyncAudioLimit(const struct mCoreSync* sync, size_t samples);
 
 CXX_GUARD_END
 

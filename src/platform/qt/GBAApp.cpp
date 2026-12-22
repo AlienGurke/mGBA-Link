@@ -4,6 +4,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "GBAApp.h"
+#include "link/LinkDiscord.h"
 
 #include "AudioProcessor.h"
 #include "CoreController.h"
@@ -25,10 +26,6 @@
 
 #ifdef USE_SQLITE3
 #include "feature/sqlite3/no-intro.h"
-#endif
-
-#ifdef USE_DISCORD_RPC
-#include "DiscordCoordinator.h"
 #endif
 
 using namespace QGBA;
@@ -68,19 +65,6 @@ GBAApp::GBAApp(int& argc, char* argv[], ConfigController* config)
 
 	LogController::global()->load(m_configController);
 
-#ifdef USE_DISCORD_RPC
-	ConfigOption* useDiscordPresence = m_configController->addOption("useDiscordPresence");
-	useDiscordPresence->addBoolean(tr("Enable Discord Rich Presence"));
-	useDiscordPresence->connect([](const QVariant& value) {
-		if (value.toBool()) {
-			DiscordCoordinator::init();
-		} else {
-			DiscordCoordinator::deinit();
-		}
-	}, this);
-	m_configController->updateOption("useDiscordPresence");
-#endif
-
 	cleanupAfterUpdate();
 
 	connect(this, &GBAApp::aboutToQuit, this, &GBAApp::cleanup);
@@ -104,7 +88,7 @@ void GBAApp::cleanup() {
 #endif
 
 #ifdef USE_DISCORD_RPC
-	DiscordCoordinator::deinit();
+	Link::Discord::Shutdown();
 #endif
 }
 

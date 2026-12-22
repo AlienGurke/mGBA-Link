@@ -65,7 +65,8 @@ CoreController::CoreController(mCore* core, QObject* parent)
 	core->addCoreCallbacks(core, &m_linkCallbacks);
 
 	m_resetActions.append([this]() {
-		if (m_autoload) {
+		// (a game from the 3DS starts with the save fetched from there, not in an old state)
+		if (m_autoload && m_linkGame.isEmpty()) {
 			mCoreLoadState(m_threadContext.core, 0, m_loadStateFlags);
 		}
 	});
@@ -862,6 +863,13 @@ void CoreController::replaceGame(const QString& path) {
 	}
 	QString fname = info.canonicalFilePath();
 	Interrupter interrupter(this);
+	// mGBA-Link: another game takes the place of the one from the 3DS - that one's last save
+	// still goes there, nothing of the new game does
+	if (!m_linkGame.isEmpty()) {
+		linkSaveNow(true);
+		m_linkGame.clear();
+		Link::Mgba::ClearActiveGame();
+	}
 	mDirectorySetDetachBase(&m_threadContext.core->dirs);
 	if (m_preload) {
 		mCorePreloadFile(m_threadContext.core, fname.toUtf8().constData());
@@ -1221,6 +1229,13 @@ void CoreController::linkSaveNow(bool onlyIfWritten) {
 		return;
 	}
 #ifdef M_CORE_GBA
+	{
+		// a save loaded for this time only ("Load temporary save game"): never to the 3DS
+		const GBASavedata& sd = static_cast<const GBA*>(m_threadContext.core->board)->memory.savedata;
+		if (sd.vf && sd.vf != sd.realVf) {
+			return;
+		}
+	}
 	if (onlyIfWritten) {
 		const GBA* gba = static_cast<const GBA*>(m_threadContext.core->board);
 		if (!gba->memory.savedata.dirty || gba->memory.savedata.maskWriteback) {
@@ -1372,6 +1387,7 @@ void CoreController::updatePlayerSave() {
 }
 
 void CoreController::updateFastForward() {
+	linkUpdateStretch();
 	// If we have "Fast forward" checked in the menu (m_fastForwardForced)
 	// or are holding the fast forward button (m_fastForward):
 	if (m_fastForward || m_fastForwardForced) {
@@ -1413,6 +1429,23 @@ void CoreController::updateFastForward() {
 	}
 
 	m_threadContext.core->reloadConfigOption(m_threadContext.core, NULL, NULL);
+}
+
+// mGBA-Link: fast forward keeps the sound's pitch (as in melonDS-Link and Azahar-Link): the sound
+// is made as at normal speed and the sound output shortens it (sdl-audio.c)
+void CoreController::linkUpdateStretch() {
+	float stretch = 0;
+#ifdef BUILD_SDL
+	if ((m_fastForward || m_fastForwardForced) && mSDLAudioCanStretch()) {
+		const float ratio = m_fastForward ? m_fastForwardHeldRatio : m_fastForwardRatio;
+		stretch = ratio <= 0 ? 100.f : ratio;   // (without a limit: as much as the PC can)
+	}
+#endif
+	mCoreSync* sync = &m_threadContext.impl->sync;
+	mCoreSyncLockAudio(sync);
+	sync->audioFps = m_fpsTarget;
+	sync->audioStretch = stretch > 1.f ? stretch : 0;
+	mCoreSyncUnlockAudio(sync);
 }
 
 void CoreController::updateROMInfo() {

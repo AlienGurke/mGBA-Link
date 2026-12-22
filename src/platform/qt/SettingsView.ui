@@ -685,13 +685,6 @@
          </property>
         </widget>
        </item>
-       <item row="18" column="1">
-        <widget class="QCheckBox" name="useDiscordPresence">
-         <property name="text">
-          <string>Enable Discord Rich Presence</string>
-         </property>
-        </widget>
-       </item>
       </layout>
      </widget>
      <widget class="QWidget" name="interface_2">

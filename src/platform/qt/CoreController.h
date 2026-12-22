@@ -247,6 +247,7 @@ private:
 	void updatePlayerSave();
 
 	void updateFastForward();
+	void linkUpdateStretch();
 
 	void updateROMInfo();
 

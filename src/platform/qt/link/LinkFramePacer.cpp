@@ -36,7 +36,7 @@ struct State
     Clock::time_point next;
     double avgFill = 0;
 };
-State st;   // (emulation thread only)
+thread_local State st;   // (one per emulation thread: every window has its own)
 
 struct Stats
 {

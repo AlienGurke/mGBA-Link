@@ -246,11 +246,6 @@ if(USE_SQLITE3)
 		library/LibraryTree.cpp)
 endif()
 
-if(USE_DISCORD_RPC)
-	list(APPEND QT_LIBRARIES discord-rpc)
-	list(APPEND SOURCE_FILES DiscordCoordinator.cpp)
-endif()
-
 if(ENABLE_SCRIPTING)
 	list(APPEND SOURCE_FILES
 		scripting/ScriptingController.cpp
@@ -460,8 +455,23 @@ set(LINK_SOURCES
 	link/LinkPacing.cpp
 	link/LinkRomDialog.cpp
 	link/LinkSession.cpp
+	link/LinkStretch.cpp
 	link/lz4/lz4.c)
+# SoundTouch (LGPL-2.1, src/third-party/soundtouch/COPYING.TXT): the sound while fast forwarding
+file(GLOB LINK_SOUNDTOUCH_SOURCES ${CMAKE_SOURCE_DIR}/src/third-party/soundtouch/source/SoundTouch/*.cpp)
+add_library(link-soundtouch STATIC ${LINK_SOUNDTOUCH_SOURCES})
+target_include_directories(link-soundtouch PUBLIC ${CMAKE_SOURCE_DIR}/src/third-party/soundtouch/include)
+target_compile_definitions(link-soundtouch PUBLIC SOUNDTOUCH_INTEGER_SAMPLES)
+target_compile_options(link-soundtouch PRIVATE -w)
+set_target_properties(link-soundtouch PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+if(USE_DISCORD_RPC)
+	list(APPEND LINK_SOURCES link/LinkDiscord.cpp)
+endif()
 add_library(mgba-link-client STATIC ${LINK_SOURCES})
+target_link_libraries(mgba-link-client PRIVATE link-soundtouch)
+if(USE_DISCORD_RPC)
+	target_link_libraries(mgba-link-client PRIVATE discord-rpc ${QT}::Network)
+endif()
 set_target_properties(mgba-link-client PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 target_link_libraries(mgba-link-client PUBLIC ${QT}::Core ${QT}::Gui ${QT}::Widgets)
 if(WIN32)

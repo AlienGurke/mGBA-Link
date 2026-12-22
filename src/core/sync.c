@@ -119,3 +119,22 @@ void mCoreSyncConsumeAudio(struct mCoreSync* sync) {
 	ConditionWake(&sync->audioRequiredCond);
 	MutexUnlock(&sync->audioBufferMutex);
 }
+
+// (the sound buffer has room for 0x4000 samples)
+#define STRETCH_MAX 0x3000
+
+size_t mCoreSyncAudioTarget(const struct mCoreSync* sync, size_t samples) {
+	if (!sync || sync->audioStretch <= 1) {
+		return samples;
+	}
+	float target = samples * sync->audioStretch;
+	return target < STRETCH_MAX ? (size_t) target : STRETCH_MAX;
+}
+
+size_t mCoreSyncAudioLimit(const struct mCoreSync* sync, size_t samples) {
+	// with "sync to audio" the emulation waits after a batch anyway: the batch is never cut off
+	if (sync && sync->audioWait) {
+		return mCoreSyncAudioTarget(sync, samples) + 0x800;
+	}
+	return sync && sync->audioStretch > 1 ? STRETCH_MAX : samples;
+}

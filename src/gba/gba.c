@@ -4,6 +4,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/extra/audio-mixer.h>
 
 #include <mgba/internal/arm/isa-inlines.h>
 #include <mgba/internal/arm/debugger/debugger.h>
@@ -132,6 +133,12 @@ static void GBAInit(void* cpu, struct mCPUComponent* component) {
 }
 
 void GBAUnloadROM(struct GBA* gba) {
+#ifndef MINIMAL_CORE
+	if (gba->audio.mixer) {
+		// (mGBA-Link: HQ sound reads the samples straight from the ROM that goes now)
+		GBAAudioMixerResync(gba->audio.mixer);
+	}
+#endif
 	GBAMemoryClearAGBPrint(gba);
 	if (gba->memory.rom && !gba->isPristine) {
 		if (gba->yankedRomSize) {
@@ -528,6 +535,11 @@ void GBAApplyPatch(struct GBA* gba, struct Patch* patch) {
 		mappedMemoryFree(newRom, SIZE_CART0);
 		return;
 	}
+#ifndef MINIMAL_CORE
+	if (gba->audio.mixer) {
+		GBAAudioMixerResync(gba->audio.mixer);
+	}
+#endif
 	if (gba->romVf) {
 #ifndef FIXED_ROM_BUFFER
 		if (!gba->isPristine) {

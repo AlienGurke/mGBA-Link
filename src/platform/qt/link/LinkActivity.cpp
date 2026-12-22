@@ -57,10 +57,17 @@ constexpr u16 kFlagClosed = 2;
 // no frame for this long: the game is paused (its time ends at its last frame)
 constexpr int64_t kPauseMs = 1000;
 
+// (time while the PC is awake: steady_clock goes on in standby on Windows)
 int64_t NowMs()
 {
+#ifdef _WIN32
+    ULONGLONG t = 0;   // (100 ns)
+    QueryUnbiasedInterruptTime(&t);
+    return (int64_t)(t / 10000);
+#else
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 }
 
 std::atomic<bool> enabled{true};

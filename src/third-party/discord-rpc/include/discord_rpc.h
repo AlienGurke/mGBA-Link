@@ -39,6 +39,8 @@ typedef struct DiscordRichPresence {
     const char* joinSecret;     /* max 128 bytes */
     const char* spectateSecret; /* max 128 bytes */
     int8_t instance;
+    /* mGBA-Link: shown in place of the application's name (Discord's "name"), or NULL */
+    const char* name;
 } DiscordRichPresence;
 
 typedef struct DiscordUser {

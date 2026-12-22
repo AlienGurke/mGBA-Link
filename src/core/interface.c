@@ -26,6 +26,18 @@ static void _rtcGenericSample(struct mRTCSource* source) {
 	}
 }
 
+// mGBA-Link: a time jump - the game's clock this many seconds ahead of the real one. Only where
+// the clock follows the real time; a save state keeps its own clock setting, not the jump.
+static int64_t _timeJump;
+
+void mRTCSetTimeJump(int64_t seconds) {
+	__atomic_store_n(&_timeJump, seconds, __ATOMIC_RELAXED);
+}
+
+static time_t _now(void) {
+	return time(0) + (time_t) __atomic_load_n(&_timeJump, __ATOMIC_RELAXED);
+}
+
 static time_t _rtcGenericCallback(struct mRTCSource* source) {
 	struct mRTCGenericSource* rtc = (struct mRTCGenericSource*) source;
 	switch (rtc->override) {
@@ -35,13 +47,13 @@ static time_t _rtcGenericCallback(struct mRTCSource* source) {
 		}
 		// Fall through
 	case RTC_NO_OVERRIDE:
-		return time(0);
+		return _now();
 	case RTC_FIXED:
 		return rtc->value / 1000LL;
 	case RTC_FAKE_EPOCH:
 		return (rtc->value + rtc->p->frameCounter(rtc->p) * (rtc->p->frameCycles(rtc->p) * 1000LL) / rtc->p->frequency(rtc->p)) / 1000LL;
 	case RTC_WALLCLOCK_OFFSET:
-		return time(0) + rtc->value / 1000LL;
+		return _now() + rtc->value / 1000LL;
 	}
 }
 

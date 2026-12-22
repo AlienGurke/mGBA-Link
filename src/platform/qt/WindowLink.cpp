@@ -14,6 +14,7 @@
 #include "ShortcutController.h"
 #include "link/LinkActivity.h"
 #include "link/LinkClient.h"
+#include "link/LinkDiscord.h"
 #include "link/LinkFramePacer.h"
 
 #include <mgba/internal/gba/extra/audio-mixer.h>
@@ -22,6 +23,12 @@
 #include "link/LinkProto.h"
 #include "link/LinkRomDialog.h"
 #include "link/LinkSession.h"
+#include "link/LinkStretch.h"
+
+#ifdef BUILD_SDL
+#include "platform/sdl/sdl-audio.h"
+#endif
+#include <mgba/core/interface.h>
 
 #include <QApplication>
 #ifdef Q_OS_WIN
@@ -206,6 +213,30 @@ void Window::linkApplySettings() {
 	Link::FramePacer::SetEnabled(linkFlag(m_config, "framePacer", true));
 	Link::Session::SetRomCacheDir(m_config->getQtOption("romDir", "link").toString().toStdString());
 	GBAAudioMixerSetHQ(linkFlag(m_config, "hqSound", true));
+#ifdef BUILD_SDL
+	mSDLAudioSetStretcher(Link::Stretch::Run);
+	mSDLAudioPreferDirectSound(linkFlag(m_config, "directSound", false));
+#endif
+	m_linkJumpDays = std::clamp(linkInt(m_config, "timeJumpDays", 0), -3650, 3650);
+	mRTCSetTimeJump((int64_t) m_linkJumpDays * 86400);
+	c.timeJump = (int64_t) m_linkJumpDays * 86400;
+#ifdef USE_DISCORD_RPC
+	{
+		// (mGBA's own application at Discord and its logo there)
+		static bool discordInit = false;
+		if (!discordInit) {
+			discordInit = true;
+			Link::Discord::Init("554440738952183828", "mgba", "mGBA");
+		}
+		Link::Discord::Options d;
+		d.on = linkFlag(m_config, "discord", false);
+		d.showGame = linkFlag(m_config, "discordGame", true);
+		d.onlyGame = linkFlag(m_config, "discordOnlyGame", true);
+		d.hideIdle = linkFlag(m_config, "discordHideIdle", false);
+		d.cover = linkFlag(m_config, "discordCover", true);
+		Link::Discord::SetOptions(d);
+	}
+#endif
 	m_linkStatusBattery = linkFlag(m_config, "statusBattery", true);
 	m_linkStatusWifi = linkFlag(m_config, "statusWifi", true);
 	// how the data connection sends (the WiFi test finds the best for this 3DS; until then the
@@ -335,6 +366,30 @@ void Window::linkBuildMenu() {
 		m_config->setQtOption("pauseOnLid", on, "link");
 	}, "linkConn");
 
+	// the game's clock: a time jump (berries, tides... - as in melonDS-Link, without "remove the
+	// lock": GBA games have none)
+	submenu("menu.clock", "linkClock", "link");
+	action("clock.none", "linkClockInfo", []() {}, "linkClock")->setEnabled(false);
+	m_actions.addSeparator("linkClock");
+	action("clock.fwd", "linkClockFwd", [this]() { linkSetJump(m_linkJumpDays + 1); }, "linkClock");
+	action("clock.back", "linkClockBack", [this]() { linkSetJump(m_linkJumpDays - 1); }, "linkClock");
+	action("clock.set", "linkClockSet", [this]() {
+		bool ok = false;
+		const int d = QInputDialog::getInt(this, Link::Tr("menu.clock"), Link::Tr("clock.set.ask"), m_linkJumpDays, -3650, 3650, 1, &ok);
+		if (ok) {
+			linkSetJump(d);
+		}
+	}, "linkClock");
+	action("clock.reset", "linkClockReset", [this]() { linkSetJump(0); }, "linkClock");
+	m_linkRelabel.append([this]() {
+		if (Action* a = m_actions.getAction("linkClockInfo")) {
+			a->setVisibleName(m_linkJumpDays == 0 ? Link::Tr("clock.none") : Link::Tr("clock.info").arg(linkJumpText(m_linkJumpDays)));
+		}
+		if (Action* a = m_actions.getAction("linkClockReset")) {
+			a->setEnabled(m_linkJumpDays != 0);
+		}
+	});
+
 	// the picture on the 3DS
 	submenu("menu.video", "linkVideo", "link");
 	submenu("menu.video.method", "linkVideoMethod", "linkVideo");
@@ -356,7 +411,7 @@ void Window::linkBuildMenu() {
 	});
 	m_actions.addSeparator("linkVideo");
 	submenu("menu.video.prio", "linkVideoPrio", "linkVideo");
-	choice("linkVideoPrio", "linkVideoP", {{"menu.video.prio.video", 0}, {"menu.video.prio.background", 2}, {"menu.video.prio.normal", 1}},
+	choice("linkVideoPrio", "linkVideoP", {{"menu.video.prio.video", 0}, {"menu.video.prio.background", 1}, {"menu.video.prio.normal", 2}},
 	       Link::Get().wifiPrio, [this](int p) {
 		Link::Get().wifiPrio = p;
 		m_config->setQtOption("wifiPrio", p, "link");
@@ -406,6 +461,15 @@ void Window::linkBuildMenu() {
 		GBAAudioMixerSetHQ(on);
 		m_config->setQtOption("hqSound", on, "link");
 	}, "linkPc");
+#if defined(BUILD_SDL) && defined(Q_OS_WIN)
+	submenu("menu.output", "linkOutput", "linkPc");
+	choice("linkOutput", "linkOutputMode", {{"menu.output.wasapi", 0}, {"menu.output.directsound", 1}},
+	       linkFlag(m_config, "directSound", false) ? 1 : 0, [this](int v) {
+		m_config->setQtOption("directSound", v == 1, "link");
+		mSDLAudioPreferDirectSound(v == 1);
+		reloadAudioDriver();
+	});
+#endif
 	toggle("menu.pacer", "linkPacer", Link::FramePacer::Enabled(), [this](bool on) {
 		Link::FramePacer::SetEnabled(on);
 		m_config->setQtOption("framePacer", on, "link");
@@ -474,6 +538,29 @@ void Window::linkBuildMenu() {
 		Link::Mgba::SetPlayTimeSend(on);
 		m_config->setQtOption("playtimeSend", on, "link");
 	}, "linkPlay");
+
+#ifdef USE_DISCORD_RPC
+	// the Discord status (the same settings as in Azahar-Link)
+	submenu("menu.discord", "linkDiscord", "link");
+	{
+		auto discord = [&](const char* key, const QString& id, const char* cfg, bool now, bool Link::Discord::Options::*field) {
+			toggle(key, id, now, [this, cfg, field](bool on) {
+				Link::Discord::Options d = Link::Discord::GetOptions();
+				d.*field = on;
+				Link::Discord::SetOptions(d);
+				m_config->setQtOption(cfg, on, "link");
+			}, "linkDiscord");
+		};
+		using O = Link::Discord::Options;
+		const O d = Link::Discord::GetOptions();
+		discord("discord.on", "linkDiscordOn", "discord", d.on, &O::on);
+		m_actions.addSeparator("linkDiscord");
+		discord("discord.game", "linkDiscordGame", "discordGame", d.showGame, &O::showGame);
+		discord("discord.only", "linkDiscordOnly", "discordOnlyGame", d.onlyGame, &O::onlyGame);
+		discord("discord.cover", "linkDiscordCover", "discordCover", d.cover, &O::cover);
+		discord("discord.idle", "linkDiscordIdle", "discordHideIdle", d.hideIdle, &O::hideIdle);
+	}
+#endif
 
 	// which messages mGBA-Link shows
 	submenu("menu.notes", "linkNotes", "link");
@@ -720,6 +807,12 @@ void Window::linkChooseRomFolder() {
 		QMessageBox::information(this, Link::Tr("menu.folder.choose"), Link::Tr("romdir.running"));
 		return;
 	}
+	if (m_controller || Link::Mgba::Preparing() || Link::Mgba::LaunchWaiting()) {
+		// (started from the 3DS while the questions were open)
+		Link::Session::Get().UnlockRomCopies();
+		QMessageBox::information(this, Link::Tr("menu.folder.choose"), Link::Tr("romdir.running"));
+		return;
+	}
 	if (move) {
 		auto sameContent = [](const QString& a, const QString& b) {
 			QFile fa(a), fb(b);
@@ -949,6 +1042,84 @@ bool Window::nativeEvent(const QByteArray& eventType, void* message, long* resul
 	return QMainWindow::nativeEvent(eventType, message, result);
 }
 #endif
+
+// "+1 day", "-3 days"
+QString Window::linkJumpText(int days) const {
+	return Link::Tr(std::abs(days) == 1 ? "clock.day" : "clock.days").arg((days > 0 ? "+" : "") + QString::number(days));
+}
+
+// the game's clock jumps: at once in the game that runs, kept for the next start
+void Window::linkSetJump(int days) {
+	days = std::clamp(days, -3650, 3650);
+	if (days == m_linkJumpDays) {
+		return;
+	}
+	m_linkJumpDays = days;
+	m_config->setQtOption("timeJumpDays", days, "link");
+	m_config->write();
+	mRTCSetTimeJump((int64_t) days * 86400);
+	Link::Get().timeJump = (int64_t) days * 86400;
+	Link::Session::Log("clock: time jump " + std::to_string(days) + " days");
+	linkShowMessage(days == 0 ? Link::Tr("clock.real") : Link::Tr("clock.now").arg(linkJumpText(days)));
+	linkRetranslate();
+}
+
+// connecting with a time jump: undo it first (the 3DS would get saves of another day)
+bool Window::linkJumpNeutralForConnect() {
+	if (m_linkJumpDays == 0) {
+		return true;
+	}
+	if (QMessageBox::question(this, QStringLiteral("mGBA-Link"), Link::Tr("clock.connect").arg(linkJumpText(m_linkJumpDays))) != QMessageBox::Yes) {
+		return false;
+	}
+	linkSetJump(0);
+	return true;
+}
+
+// the game's name and cover for Discord: the name as in the No-Intro list without the region
+// ("Pokemon - Smaragd-Edition (Germany)" -> "Pokémon Smaragd-Edition"), the cover from the
+// public collection libretro-thumbnails, whose files have the same names
+void Window::linkDiscordGame() {
+#ifdef USE_DISCORD_RPC
+	if (m_playerId != 0 || !m_controller) {
+		return;
+	}
+	const QString file = QFileInfo(windowFilePath()).completeBaseName();
+	const QString db = m_controller->dbTitle();
+	QString name = db.isEmpty() ? file : db;
+	const int bracket = name.indexOf(QLatin1String(" ("));
+	if (bracket > 0) {
+		name.truncate(bracket);
+	}
+	if (name.startsWith(QLatin1String("Pokemon"))) {
+		name.replace(0, 7, QString::fromUtf8("Pokémon"));
+		name.replace(QString::fromUtf8("Pokémon - "), QString::fromUtf8("Pokémon "));
+	}
+	QString system = QStringLiteral("Nintendo_-_Game_Boy_Advance");
+#ifdef M_CORE_GB
+	if (m_controller->platform() == mPLATFORM_GB) {
+		system = windowFilePath().endsWith(QLatin1String(".gbc"), Qt::CaseInsensitive) ? QStringLiteral("Nintendo_-_Game_Boy_Color")
+		                                                                              : QStringLiteral("Nintendo_-_Game_Boy");
+	}
+#endif
+	QStringList covers;
+	for (QString n : {db, file}) {
+		if (n.isEmpty()) {
+			continue;
+		}
+		// (characters no file name may have are "_" there)
+		for (const QChar c : QStringLiteral("&*/:`<>?\\|\"")) {
+			n.replace(c, QLatin1Char('_'));
+		}
+		const QString url = QStringLiteral("https://raw.githubusercontent.com/libretro-thumbnails/%1/master/Named_Boxarts/%2.png")
+		                        .arg(system, QString::fromLatin1(QUrl::toPercentEncoding(n, "(),!'")));
+		if (!covers.contains(url)) {
+			covers << url;
+		}
+	}
+	Link::Discord::GameStarted(name, covers);
+#endif
+}
 
 bool Window::linkFullScreenNoVrr() const {
 	return linkFlag(m_config, "fullscreenNoVrr", true);

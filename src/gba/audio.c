@@ -54,11 +54,6 @@ void GBAAudioInit(struct GBAAudio* audio, size_t samples) {
 	blip_set_rates(audio->psg.right, GBA_ARM7TDMI_FREQUENCY, 96000);
 
 	audio->externalMixing = false;
-	if (audio->mixer) {
-		// (mGBA-Link: after a reset the engine is set up anew - HQ sound starts over with it)
-		audio->mixer->contextAddress = 0;
-		audio->mixer->fifoMp2k[0] = audio->mixer->fifoMp2k[1] = false;
-	}
 	audio->forceDisableChA = false;
 	audio->forceDisableChB = false;
 	audio->masterVolume = GBA_AUDIO_VOLUME_MAX;
@@ -103,6 +98,15 @@ void GBAAudioReset(struct GBAAudio* audio) {
 	audio->enable = false;
 	audio->sampleInterval = GBA_ARM7TDMI_FREQUENCY / 0x8000;
 	audio->psg.sampleInterval = audio->sampleInterval;
+
+	if (audio->mixer) {
+		// (mGBA-Link: after a reset the engine is set up anew - HQ sound starts over with it)
+		audio->mixer->contextAddress = 0;
+		audio->mixer->fifoMp2k[0] = audio->mixer->fifoMp2k[1] = false;
+		audio->mixer->unsupported = false;
+		audio->mixer->offWhy = NULL;
+		audio->externalMixing = false;
+	}
 
 	blip_clear(audio->psg.left);
 	blip_clear(audio->psg.right);
@@ -534,7 +538,7 @@ static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 	// mGBA-Link: with "sync to audio" the emulation waits after this batch anyway (below), so
 	// the batch is never cut off - before, samples past the limit were dropped and the wave
 	// jumped (a click) whenever the buffer was full. The blip buffer has room for 0x4000.
-	const size_t cap = (audio->p->sync && audio->p->sync->audioWait) ? audio->samples + 0x800 : audio->samples;
+	const size_t cap = mCoreSyncAudioLimit(audio->p->sync, audio->samples);
 	for (i = 0; i < samples; ++i) {
 		int16_t sampleLeft = audio->currentSamples[i].left;
 		int16_t sampleRight = audio->currentSamples[i].right;
@@ -557,7 +561,7 @@ static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 	}
 	produced = blip_samples_avail(audio->psg.left);
 	bool wait = produced >= audio->samples;
-	if (!mCoreSyncProduceAudio(audio->p->sync, audio->psg.left, audio->samples)) {
+	if (!mCoreSyncProduceAudio(audio->p->sync, audio->psg.left, mCoreSyncAudioTarget(audio->p->sync, audio->samples))) {
 		// Interrupted
 		audio->p->earlyExit = true;
 	}

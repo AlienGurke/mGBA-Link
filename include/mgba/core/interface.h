@@ -258,6 +258,7 @@ struct mRTCGenericState {
 	int64_t value;
 };
 
+void mRTCSetTimeJump(int64_t seconds);
 void mRTCGenericSourceInit(struct mRTCGenericSource* rtc, struct mCore* core);
 
 struct mRumble {

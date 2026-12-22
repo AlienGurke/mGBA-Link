@@ -4,6 +4,8 @@
     mGBA-Link - games started from the 3DS, see LinkSession.h
 */
 
+#include <set>
+#include <map>
 #include <condition_variable>
 #include <deque>
 #include <thread>
@@ -70,6 +72,7 @@ bool readWholeFile(const QString& path, std::vector<uint8_t>& out)
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return false;
     QByteArray all = f.readAll();
+    if (f.error() != QFileDevice::NoError || all.size() != f.size()) return false;   // (cut short)
     out.assign(all.begin(), all.end());
     return true;
 }
@@ -295,6 +298,15 @@ bool Session::WriteBackup(const std::string& gameName, const uint8_t* data, uint
 {
     QString dir = q(BackupDir(gameName));
     QDir().mkpath(dir);
+    // the newest backup is this very save already: not once more (the same one again and again
+    // would push out the older, different ones)
+    {
+        const QStringList have = QDir(dir).entryList({"*.sav"}, QDir::Files, QDir::Name | QDir::Reversed);
+        std::vector<uint8_t> newest;
+        if (!have.isEmpty() && readWholeFile(dir + "/" + have.first(), newest) && newest.size() == len &&
+            (len == 0 || memcmp(newest.data(), data, len) == 0))
+            return true;
+    }
     // two backups in the same millisecond must not overwrite each other
     QString file;
     for (int i = 0; i < 50; i++)
@@ -548,7 +560,7 @@ bool Session::readRemote(const std::string& path, bool& exists, std::vector<uint
     return true;
 }
 
-int Session::askOn3ds(const std::string& text)
+int Session::askOn3ds(const std::string& text, int noAnswer)
 {
     Client& c = Link::Get();
     static std::atomic<uint32_t> nextId { (uint32_t)QDateTime::currentMSecsSinceEpoch() };
@@ -567,11 +579,12 @@ int Session::askOn3ds(const std::string& text)
             conn = c.ConnectionCount();
             c.Ask(id, text);
         }
-        // nobody answers: keep the 3DS save (the PC one is kept as a backup)
+        // nobody answers: the 3DS save (the PC one is kept as a backup) - or nothing at all where
+        // that would mean to start without a save
         if (std::chrono::steady_clock::now() - t0 > std::chrono::minutes(10))
         {
             c.CancelAsk(id);
-            return 1;
+            return noAnswer;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -590,13 +603,17 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
 
     std::vector<uint8_t> localData;
     bool haveLocal = readWholeFile(q(localSave), localData);
+    // there, but not readable right now (another program has it open): never taken for "none"
+    if (!haveLocal && QFile::exists(q(localSave))) return TrS("prep.savereadfail");
     if (haveLocal && ToRemote) ToRemote(localData);   // (compared as the 3DS keeps it)
     std::string hR = haveRemote ? hashOf(remoteData.data(), remoteData.size()) : "";
     std::string hL = haveLocal ? hashOf(localData.data(), localData.size()) : "";
     std::string last = SyncedHash(game);
 
     bool usePc = false;
-    if (haveLocal && hL != hR && hL != last)
+    // (also when the 3DS has none although it was synced before: a new SD card, a moved folder -
+    // the PC save may be the only one)
+    if (haveLocal && hL != hR && (hL != last || !haveRemote))
     {
         // the PC save changed since the last sync (played without the 3DS,
         // or no record yet): the user decides, on the 3DS
@@ -614,7 +631,7 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
             std::lock_guard<std::mutex> lock(prepMutex);
             prepLabel = TrS("prep.asking");
         }
-        int choice = askOn3ds(text.toStdString());
+        int choice = askOn3ds(text.toStdString(), haveRemote ? 1 : -2);
         if (choice == -2) return TrS("copy.cancelled");
         if (choice < 0) return TrS("prep.savereadfail");
         usePc = choice == 0;
@@ -627,10 +644,11 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
             std::lock_guard<std::mutex> lock(prepMutex);
             prepLabel = TrS("prep.uploadpc");
         }
-        // the 3DS save is replaced: only with its backup safely on the PC
-        if (haveRemote && !WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size()))
-            return Tr("bak.writefail").arg(q(BackupDir(game))).toStdString();
+        // the 3DS save is replaced: only with its backup safely on the PC (written last and one
+        // more kept - with "keep 1" the other one would have pushed it out again)
         WriteBackup(game, localData.data(), (uint32_t)localData.size());
+        if (haveRemote && !WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size(), 1))
+            return Tr("bak.writefail").arg(q(BackupDir(game))).toStdString();
         if (!uploadNow(remote, localData)) return TrS("prep.uploadfail");
         SetSyncedHash(game, hL);
         return "";
@@ -647,7 +665,8 @@ std::string Session::syncSave(const std::string& remote, const std::string& loca
         if (ToLocal) ToLocal(forPc);
         if (hL != hR && !writeWholeFile(q(localSave), forPc.data(), forPc.size()))
             return Tr("prep.savewritefail").arg(q(localSave)).toStdString();
-        if (hL != hR) WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size());
+        // (one more kept: the PC save just replaced must not be pushed out by this one)
+        if (hL != hR) WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size(), 1);
         SetSyncedHash(game, hR);
     }
     else
@@ -772,6 +791,18 @@ std::string Session::RestoreBackup(const std::string& romDir, const std::string&
     bool haveRemote = false;
     std::vector<uint8_t> current;
     if (!readRemote(remote, haveRemote, current)) return TrS("prep.savereadfail");
+    // the PC save that will be replaced: readable (another program may have it open right now)?
+    // Asked before anything changes on the 3DS
+    std::string pcDir;
+    {
+        std::lock_guard<std::mutex> lock(activeMutex);
+        pcDir = lastSaveDir.empty() ? RomCacheDir() : lastSaveDir;
+    }
+    {
+        std::vector<uint8_t> probe;
+        const QString f = q(pcDir) + "/" + q(game) + ".sav";
+        if (QFile::exists(f) && !readWholeFile(f, probe)) return TrS("prep.savereadfail");
+    }
     // keep what is on the 3DS now (a new backup, so it is the newest one)
     if (haveRemote && !WriteBackup(game, current.data(), (uint32_t)current.size(), 1))
         return Tr("bak.writefail").arg(q(BackupDir(game))).toStdString();
@@ -843,7 +874,9 @@ bool Session::DeleteFromPC(const std::string& name, bool backups)
     // the PC save is not what the 3DS has (played here without the 3DS): kept as a backup first,
     // and then the backups stay - nothing that exists only here is ever deleted
     std::vector<uint8_t> local;
-    if (readWholeFile(dir + q(game) + ".sav", local) && !local.empty())
+    const bool readable = readWholeFile(dir + q(game) + ".sav", local);
+    if (!readable && QFile::exists(dir + q(game) + ".sav")) return false;
+    if (readable && !local.empty())
     {
         if (ToRemote) ToRemote(local);
         if (hashOf(local.data(), local.size()) != SyncedHash(game))
@@ -952,9 +985,11 @@ std::string Session::CopyRom(const std::string& remotePath, uint64_t size, const
         // picked there), costs only a round trip per piece
         const uint64_t piece = 16ull * 1024 * 1024;
         bool ok = false;
+        const uint64_t before = off;
         c.ReadStream(remotePath, off, std::min<uint64_t>(piece, size - off), sink, ok, true, SkipPadding.load());
         wireDone += c.LastStreamWireBytes();
         out.flush();
+        if (ok && off == before) ok = false;   // (nothing came: the file there is shorter now)
         if (ok && off < size)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
@@ -969,6 +1004,11 @@ std::string Session::CopyRom(const std::string& remotePath, uint64_t size, const
     }
     out.close();
     if (stopped) return TrS("copy.cancelled");
+    if ((uint64_t)QFileInfo(part).size() != size)
+    {
+        QFile::remove(part);   // (a full disk: not a whole ROM)
+        return Tr("copy.cantstore").arg(q(localRom)).toStdString();
+    }
 
     {
         double secs = secsNow();
@@ -1153,6 +1193,8 @@ bool Session::uploadNow(const std::string& remote, const std::vector<uint8_t>& d
     Client& c = Link::Get();
     if (c.GetState() != State::Connected) return false;
     if (remote.empty() || Client::ProtectedPath(remote)) return false;
+    // one at a time: two writing the same .tmp would mix their saves
+    std::lock_guard<std::mutex> sending(sendMutex);
     std::string tmp = remote + ".tmp";
     // the .tmp stays on the 3DS between uploads (it is the previous save after
     // each replace) and is only overwritten - much faster on the SD card
@@ -1183,6 +1225,7 @@ void Session::uploader()
 {
     const auto msNow = [] { return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
                                        std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    std::map<std::string, std::set<std::string>> tried;   // saves sent without hearing of the result
     while (!stop)
     {
         std::string game;
@@ -1258,7 +1301,8 @@ void Session::uploader()
                         std::to_string(job.data.size()) + " statt " + std::to_string(remoteData.size()) + " Bytes) - beide im Backup");
                     Link::Get().PostMessage(TrS("save.size"));
                 }
-                else if (hR != SyncedHash(game) && hR != hashOf(job.data.data(), job.data.size()))
+                else if (hR != SyncedHash(game) && hR != hashOf(job.data.data(), job.data.size()) &&
+                         !tried[game].count(hR))
                 {
                     conflict = true;
                     WriteBackup(game, remoteData.data(), (uint32_t)remoteData.size());
@@ -1274,14 +1318,18 @@ void Session::uploader()
             upCv.notify_all();
             continue;
         }
+        // (noted before: the 3DS may have it although its answer got lost - our own save there is
+        // then not taken for a change made on the 3DS)
+        if (job.backedUp && checked) tried[game].insert(hashOf(job.data.data(), job.data.size()));
         bool ok = job.backedUp && checked && uploadNow(job.remote, job.data);
+        if (ok) tried.erase(game);
         if (!job.backedUp) Log("Spielstand nicht auf den 3DS geschrieben: das Backup davor ging nicht (" + game + ")");
         {
             double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - u0).count();
             char line[200];
             snprintf(line, sizeof(line), "Spielstand %s: %s in %.1f s (%s)", ok ? "auf den 3DS geschrieben" : "Upload fehlgeschlagen",
                      human(job.data.size()).c_str(), secs, game.c_str());
-            Log(line);
+            if (ok || !job.announced) Log(line);   // (tried again every 2 s: said once)
             if (ok)
             {
                 // where the time went on the 3DS (receiving vs. writing to the SD card)

@@ -34,6 +34,27 @@ static int _deviceRate;
 static unsigned _calls;
 static char _driverInfo[96];
 
+static mSDLAudioStretcher _stretcher;
+static bool _deviceOpen;
+static bool _preferDirectSound;
+
+void mSDLAudioSetStretcher(mSDLAudioStretcher stretcher) {
+	_stretcher = stretcher;
+}
+
+bool mSDLAudioCanStretch(void) {
+	return _stretcher && __atomic_load_n(&_deviceOpen, __ATOMIC_ACQUIRE);
+}
+
+void mSDLAudioPreferDirectSound(bool prefer) {
+	_preferDirectSound = prefer;
+}
+
+// the frames per second the sound is made for
+static float _soundFps(const struct mCoreSync* sync) {
+	return sync->audioStretch > 1 && sync->audioFps > 0 ? sync->audioFps : sync->fpsTarget;
+}
+
 // mGBA-Link: a click check on what goes to the sound card, and the last 16 s of it, so a click
 // can be saved as a WAV for a closer look (Debug folder)
 #define CLICK_RING (48000 * 16)
@@ -130,12 +151,21 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 	// DirectSound stays as the fallback if WASAPI does not open.
 	static int ownDriverState = -1;   // -1 not decided, 0 the user set SDL_AUDIODRIVER, 1 ours
 	static bool wasapiFailed = false;
+	static bool ownFrames = false;    // SDL_AUDIO_DEVICE_SAMPLE_FRAMES is not the user's
 	if (ownDriverState < 0) {
 		ownDriverState = getenv("SDL_AUDIODRIVER") ? 0 : 1;
+		ownFrames = !getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES");
 	}
-	bool ownDriver = ownDriverState == 1 && !wasapiFailed;
+	// (chosen in the menu: 3DS Link > Picture and sound on the PC > Sound output)
+	bool directSound = wasapiFailed || _preferDirectSound;
+	bool ownDriver = ownDriverState == 1 && !directSound;
 	if (ownDriverState == 1) {
-		_putenv_s("SDL_AUDIODRIVER", wasapiFailed ? "directsound" : "wasapi,directsound");
+		_putenv_s("SDL_AUDIODRIVER", directSound ? "directsound" : "wasapi,directsound");
+		if (ownFrames) {
+			// (DirectSound: bigger pieces, so a big step of the play position skips none; an
+			// empty value removes it)
+			_putenv_s("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", directSound ? "1024" : "");
+		}
 	}
 #endif
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
@@ -143,8 +173,7 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 		if (ownDriver) {
 			wasapiFailed = true;
 			_putenv_s("SDL_AUDIODRIVER", "directsound");
-			if (!getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES")) {
-				// (DirectSound: bigger pieces, so a big step of the play position skips none)
+			if (ownFrames) {
 				_putenv_s("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "1024");
 			}
 			if (SDL_InitSubSystem(SDL_INIT_AUDIO) >= 0) {
@@ -174,7 +203,7 @@ audioReady:
 		SDL_QuitSubSystem(SDL_INIT_AUDIO);
 		wasapiFailed = true;
 		_putenv_s("SDL_AUDIODRIVER", "directsound");
-		if (!getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES")) {
+		if (ownFrames) {
 			_putenv_s("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "1024");
 		}
 		if (SDL_InitSubSystem(SDL_INIT_AUDIO) >= 0) {
@@ -204,7 +233,7 @@ audioReady:
 		// mGBA-Link: the sound rates right away, not only in the first callback - before, what the
 		// game made until then was made for 96000 Hz and played at 48000 (a glitch at the start)
 		if (context->core && context->sync) {
-			double faux = context->sync->fpsTarget > 0 ? GBAAudioCalculateRatio(1, context->sync->fpsTarget, 1) : 1;
+			double faux = _soundFps(context->sync) > 0 ? GBAAudioCalculateRatio(1, _soundFps(context->sync), 1) : 1;
 			int32_t clk = context->core->frequency(context->core);
 			blip_t* l = context->core->getAudioChannel(context->core, 0);
 			blip_t* r = context->core->getAudioChannel(context->core, 1);
@@ -223,12 +252,14 @@ audioReady:
 		SDL_PauseAudio(0);
 #endif
 	}
+	__atomic_store_n(&_deviceOpen, true, __ATOMIC_RELEASE);
 
 	return true;
 }
 
 void mSDLDeinitAudio(struct mSDLAudio* context) {
 	UNUSED(context);
+	__atomic_store_n(&_deviceOpen, false, __ATOMIC_RELEASE);
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 	SDL_PauseAudioDevice(context->deviceId, 1);
 	SDL_CloseAudioDevice(context->deviceId);
@@ -257,6 +288,42 @@ void mSDLResumeAudio(struct mSDLAudio* context) {
 #endif
 }
 
+// too little sound: the last value fades out instead of a jump to 0 (a click)
+static void _fadeRest(short* out, int available, int len, int ch) {
+	int l = available ? out[(available - 1) * ch] : 0;
+	int r = (available && ch == 2) ? out[(available - 1) * ch + 1] : 0;
+	int n = len - available;
+	int i;
+	for (i = 0; i < n; ++i) {
+		int k = n - 1 - i;
+		out[(available + i) * ch] = (short) (l * k / n);
+		if (ch == 2) {
+			out[(available + i) * ch + 1] = (short) (r * k / n);
+		}
+	}
+}
+
+// fast forward: the sound was made at normal speed, so there is several times too much of it -
+// all of it goes through the stretcher, which plays it faster at the same pitch
+#define STRETCH_IN 0x4000
+static int16_t _stretchIn[STRETCH_IN * 2];
+static bool _stretching;
+static bool _smooth;            // the next piece does not follow the last one (faded in)
+static short _lastOut[2];
+
+static void _smoothStart(short* out, int len) {
+	int n = len < 128 ? len : 128;
+	int dl = _lastOut[0] - out[0];
+	int dr = _lastOut[1] - out[1];
+	int i;
+	for (i = 0; i < n; ++i) {
+		int l = out[i * 2] + dl * (n - i) / n;
+		int r = out[i * 2 + 1] + dr * (n - i) / n;
+		out[i * 2] = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+		out[i * 2 + 1] = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+	}
+}
+
 static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	struct mSDLAudio* audioContext = context;
 	if (!context || !audioContext->core) {
@@ -273,10 +340,11 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	}
 	double fauxClock = 1;
 	if (audioContext->sync) {
-		if (audioContext->sync->fpsTarget > 0) {
-			fauxClock = GBAAudioCalculateRatio(1, audioContext->sync->fpsTarget, 1);
-		}
 		mCoreSyncLockAudio(audioContext->sync);
+		float fps = _soundFps(audioContext->sync);
+		if (fps > 0) {
+			fauxClock = GBAAudioCalculateRatio(1, fps, 1);
+		}
 	}
 	blip_set_rates(left, clockRate, audioContext->obtainedSpec.freq * fauxClock);
 	blip_set_rates(right, clockRate, audioContext->obtainedSpec.freq * fauxClock);
@@ -285,6 +353,35 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	__atomic_fetch_add(&_consumed, (uint64_t) len, __ATOMIC_RELAXED);
 	__atomic_fetch_add(&_calls, 1, __ATOMIC_RELAXED);
 	int available = blip_samples_avail(left);
+	if (audioContext->sync && audioContext->sync->audioStretch > 1 && _stretcher && audioContext->obtainedSpec.channels == 2) {
+		if (available > STRETCH_IN) {
+			available = STRETCH_IN;
+		}
+		blip_read_samples(left, _stretchIn, available, 1);
+		blip_read_samples(right, _stretchIn + 1, available, 1);
+		mCoreSyncConsumeAudio(audioContext->sync);
+		short* out = (short*) data;
+		int got = _stretcher(_stretchIn, available, out, len, audioContext->obtainedSpec.freq, !_stretching);
+		if (got > 0 && (!_stretching || _smooth)) {
+			_smoothStart(out, got);
+		}
+		if (got <= 0 && !_stretching) {
+			// (the stretcher needs some sound first: the last value fades out meanwhile)
+			int i;
+			for (i = 0; i < len; ++i) {
+				out[i * 2] = _lastOut[0] * (len - 1 - i) / len;
+				out[i * 2 + 1] = _lastOut[1] * (len - 1 - i) / len;
+			}
+		} else if (got < len) {
+			_fadeRest(out, got > 0 ? got : 0, len, 2);
+		}
+		_smooth = got < len;
+		_stretching = true;
+		_lastOut[0] = out[(len - 1) * 2];
+		_lastOut[1] = out[(len - 1) * 2 + 1];
+		_lastFull = false;   // (not counted as running dry)
+		return;
+	}
 	if (available > len) {
 		available = len;
 	}
@@ -302,19 +399,18 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	_lastFull = available >= len;
 	if (available < len) {
 		// mGBA-Link: too little sound - fade the last value out instead of a jump to 0 (a click)
+		_fadeRest((short*) data, available, len, audioContext->obtainedSpec.channels);
+	}
+	if (audioContext->obtainedSpec.channels == 2 && len > 0) {
 		short* out = (short*) data;
-		int ch = audioContext->obtainedSpec.channels;
-		int l = available ? out[(available - 1) * ch] : 0;
-		int r = (available && ch == 2) ? out[(available - 1) * ch + 1] : 0;
-		int n = len - available;
-		int i;
-		for (i = 0; i < n; ++i) {
-			int k = n - 1 - i;
-			out[(available + i) * ch] = (short) (l * k / n);
-			if (ch == 2) {
-				out[(available + i) * ch + 1] = (short) (r * k / n);
-			}
+		if (_stretching && available > 0) {
+			// back to normal speed: the sound goes on somewhere else, without a click
+			_smoothStart(out, available);
+			_stretching = false;
+			_smooth = false;
 		}
+		_lastOut[0] = out[(len - 1) * 2];
+		_lastOut[1] = out[(len - 1) * 2 + 1];
 	}
 	_clickCheck((const short*) data, len, audioContext->obtainedSpec.channels);
 }
