@@ -61,9 +61,14 @@ constexpr int64_t kPauseMs = 1000;
 int64_t NowMs()
 {
 #ifdef _WIN32
+    // (looked up: mGBA is built for Windows versions before 7 too, its headers do not have it)
+    typedef BOOL(WINAPI * Query)(PULONGLONG);
+    static const Query query =
+        (Query)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "QueryUnbiasedInterruptTime");
     ULONGLONG t = 0;   // (100 ns)
-    QueryUnbiasedInterruptTime(&t);
-    return (int64_t)(t / 10000);
+    if (query && query(&t)) return (int64_t)(t / 10000);
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
 #else
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
