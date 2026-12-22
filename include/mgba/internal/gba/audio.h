@@ -265,7 +265,7 @@ struct GBAMP2kTrack {
 // See src/gba/extra/audio-mixer.c.
 #define GBA_HQ_MAX_SEGMENT 4608
 #define GBA_HQ_HISTORY 16
-#define GBA_HQ_RING 16384
+#define GBA_HQ_RING 65536
 
 struct GBAAudioHQChannel {
 	bool playing;
@@ -274,6 +274,7 @@ struct GBAAudioHQChannel {
 	uint32_t size;
 	uint32_t loopStart;
 	bool loop;
+	bool looped;           // went round at least once
 	double pos;            // in input samples
 	double rate;           // input samples a second
 	float volA, volB;      // envelope volume (0..1) for the first/second half of the m4a buffer

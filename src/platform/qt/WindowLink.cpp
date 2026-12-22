@@ -380,7 +380,7 @@ void Window::linkBuildMenu() {
 		bool ok = false;
 		const int d = QInputDialog::getInt(this, Link::Tr("menu.clock"), Link::Tr("clock.set.ask"), m_linkJumpHours / 24, -3650, 3650, 1, &ok);
 		if (ok) {
-			linkSetJump(d * 24 + m_linkJumpHours % 24);
+			linkSetJump(d * 24);
 		}
 	}, "linkClock");
 	action("clock.sethour", "linkClockSetHour", [this]() {

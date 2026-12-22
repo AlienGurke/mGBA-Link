@@ -88,6 +88,7 @@ static void _reset(struct GBAAudioMixer* mixer) {
 	memset(mixer->tail, 0, sizeof(mixer->tail));
 	memset(mixer->history, 0, sizeof(mixer->history));
 	memset(mixer->historyLength, 0, sizeof(mixer->historyLength));
+	memset(mixer->out, 0, sizeof(mixer->out));   // (the reverb looks back into it)
 	mixer->frame = 0;
 	mixer->segmentFraction = 0;
 	mixer->outWrite = 0;
@@ -306,6 +307,7 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 			// game is
 			ch->pos = !special && joined && gamePos > 2 * perFrame && gamePos < size ? gamePos : 0;
 			ch->playing = true;
+			ch->looped = false;
 			ch->stopping = false;
 			// starts at its volume right away (a ramp from 0 would soften drums)
 			ch->volA = volA;
@@ -321,6 +323,9 @@ static int _update(struct GBAAudioMixer* mixer, int* reverb, int* period) {
 }
 
 static inline float _sample(struct GBAAudioHQChannel* ch, int32_t index) {
+	if (ch->looped && index < (int32_t) ch->loopStart) {
+		index += ch->size - ch->loopStart;   // (before the loop's start comes its end)
+	}
 	if (index < 0) {
 		index = 0;
 	}
@@ -401,21 +406,25 @@ static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int per
 	// the engine's reverb: each new value starts as a quarter of four older ones - the same
 	// place one and two buffer turns ago, both halves - times reverb/128
 	if (reverb > 0 && period >= 2 && period < GBA_HQ_HISTORY) {
-		const float (*a)[2] = (const float (*)[2]) mixer->history[(mixer->frame + GBA_HQ_HISTORY - period) % GBA_HQ_HISTORY];
-		const float (*b)[2] = (const float (*)[2]) mixer->history[(mixer->frame + GBA_HQ_HISTORY - period + 1) % GBA_HQ_HISTORY];
-		int la = mixer->historyLength[(mixer->frame + GBA_HQ_HISTORY - period) % GBA_HQ_HISTORY];
-		int lb = mixer->historyLength[(mixer->frame + GBA_HQ_HISTORY - period + 1) % GBA_HQ_HISTORY];
-		float k = reverb / 512.f;
+		// (in samples back from here, out of the ring of all that was mixed. Frame by frame the
+		// frames are 1097 or 1098 samples long, and in every 4th one the last sample had no
+		// reverb at all: 15 one-sample spikes a second)
+		const double frameLength = (double) VIDEO_TOTAL_LENGTH / mixer->p->sampleInterval;
+		uint32_t back[2] = { (uint32_t) (period * frameLength + 0.5), (uint32_t) ((period - 1) * frameLength + 0.5) };
+		const float k = reverb / 512.f;
 		int n;
+		for (n = 0; n < 2; ++n) {
+			if (back[n] < (uint32_t) length) {
+				back[n] = length;   // (not mixed yet)
+			}
+			if (back[n] >= GBA_HQ_RING - GBA_HQ_MAX_SEGMENT) {
+				back[n] = GBA_HQ_RING - GBA_HQ_MAX_SEGMENT;
+			}
+		}
 		for (n = 0; n < length; ++n) {
-			float v = 0;
-			if (n < la) {
-				v += a[n][0] + a[n][1];
-			}
-			if (n < lb) {
-				v += b[n][0] + b[n][1];
-			}
-			out[n][0] = out[n][1] = v * k;
+			const float* a = mixer->out[(mixer->outWrite + n - back[0]) & (GBA_HQ_RING - 1)];
+			const float* b = mixer->out[(mixer->outWrite + n - back[1]) & (GBA_HQ_RING - 1)];
+			out[n][0] = out[n][1] = (a[0] + a[1] + b[0] + b[1]) * k;
 		}
 	} else {
 		memset(out, 0, sizeof(float) * 2 * length);
@@ -453,6 +462,7 @@ static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int per
 			out[n][1] += v * t->volB * g;
 			pos += step;
 			if (t->loop && pos >= t->size) {
+				t->looped = true;
 				pos = t->loopStart + fmod(pos - t->loopStart, (double) (t->size - t->loopStart));
 			}
 		}
@@ -495,6 +505,7 @@ static void _render(struct GBAAudioMixer* mixer, int length, int reverb, int per
 			volB += dB;
 			pos += step;
 			if (ch->loop && pos >= ch->size) {
+				ch->looped = true;
 				pos = ch->loopStart + fmod(pos - ch->loopStart, (double) (ch->size - ch->loopStart));
 			}
 		}
