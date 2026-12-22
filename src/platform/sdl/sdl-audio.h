@@ -42,6 +42,7 @@ struct mSDLAudio {
 	// mGBA-Link: fast forward at the same pitch (of this device: every window has its own)
 	void* stretcher;         // see mSDLAudioStretcher
 	int16_t* stretchIn;
+	float stretchDue;        // samples still to be taken at the set speed
 	bool counted;            // (in the number of open devices)
 	bool stretching;
 	bool smooth;             // the next piece does not follow the last one (faded in)

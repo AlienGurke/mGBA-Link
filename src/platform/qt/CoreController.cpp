@@ -1406,7 +1406,8 @@ void CoreController::updateFastForward() {
 
 		// If we aren't holding the fast forward button
 		// then use the non "(held)" ratio
-		if(!m_fastForward) {
+		// (mGBA-Link: from the 3DS the speed of the menu too, the one place to set it)
+		if (!m_fastForward || m_linkFastForward) {
 			if (m_fastForwardRatio > 0) {
 				m_threadContext.impl->sync.fpsTarget = m_fpsTarget * m_fastForwardRatio;
 				m_threadContext.impl->sync.audioWait = true;
@@ -1437,7 +1438,7 @@ void CoreController::linkUpdateStretch() {
 	float stretch = 0;
 #ifdef BUILD_SDL
 	if ((m_fastForward || m_fastForwardForced) && mSDLAudioCanStretch()) {
-		const float ratio = m_fastForward ? m_fastForwardHeldRatio : m_fastForwardRatio;
+		const float ratio = m_fastForward && !m_linkFastForward ? m_fastForwardHeldRatio : m_fastForwardRatio;
 		stretch = ratio <= 0 ? 100.f : ratio;   // (without a limit: as much as the PC can)
 	}
 #endif

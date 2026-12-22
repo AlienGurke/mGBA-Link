@@ -46,6 +46,8 @@ jobs:
         # MSYS2's SDL2 is sdl2-compat: it loads SDL3.dll at run time (not a link-time
         # dependency, so the scan below would not find it)
         [ -f /ucrt64/bin/SDL3.dll ] && cp /ucrt64/bin/SDL3.dll out/
+        # Qt5 loads OpenSSL at run time too: without it no https (no covers for Discord)
+        cp /ucrt64/bin/libssl-*.dll /ucrt64/bin/libcrypto-*.dll out/
         # the remaining DLLs from MSYS2
         set +e
         for i in 1 2 3; do
@@ -55,6 +57,15 @@ jobs:
             done
           done
         done
+        set -e
+        # does https work with only these files? (a cover as mGBA-Link asks for it)
+        printf '%s\n' '#include <QtNetwork>' 'int main(int c, char** v) { QCoreApplication a(c, v); qInfo() << QSslSocket::supportsSsl() << QSslSocket::sslLibraryVersionString();' \
+          'QNetworkAccessManager n; auto* r = n.head(QNetworkRequest(QUrl("https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/Advance%20Wars%20(USA).png")));' \
+          'QObject::connect(r, &QNetworkReply::finished, &a, [&] { qInfo() << r->error() << r->errorString(); a.exit(r->error() == QNetworkReply::NoError ? 0 : 1); }); return a.exec(); }' > ssltest.cpp
+        g++ -std=c++17 ssltest.cpp -o out/ssltest.exe $(pkg-config --cflags --libs Qt5Network)
+        (cd out && PATH=/c/Windows/system32 ./ssltest.exe)
+        rm out/ssltest.exe
+        set +e
         ls out
         test -f out/mGBA.exe && test -f out/Qt5Core.dll && test -f out/platforms/qwindows.dll && test -f out/SDL2.dll && test -d out/shaders
         # (sdl2-compat without SDL3 shows "Failed loading SDL3 library" and mGBA does not start)

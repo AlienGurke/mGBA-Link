@@ -217,9 +217,9 @@ void Window::linkApplySettings() {
 	mSDLAudioSetStretcher(Link::Stretch::Run);
 	mSDLAudioPreferDirectSound(linkFlag(m_config, "directSound", false));
 #endif
-	m_linkJumpDays = std::clamp(linkInt(m_config, "timeJumpDays", 0), -3650, 3650);
-	mRTCSetTimeJump((int64_t) m_linkJumpDays * 86400);
-	c.timeJump = (int64_t) m_linkJumpDays * 86400;
+	m_linkJumpHours = std::clamp(linkInt(m_config, "timeJumpDays", 0) * 24 + linkInt(m_config, "timeJumpHours", 0), -kMaxJumpHours, kMaxJumpHours);
+	mRTCSetTimeJump((int64_t) m_linkJumpHours * 3600);
+	c.timeJump = (int64_t) m_linkJumpHours * 3600;
 #ifdef USE_DISCORD_RPC
 	{
 		// (mGBA's own application at Discord and its logo there)
@@ -234,6 +234,7 @@ void Window::linkApplySettings() {
 		d.onlyGame = linkFlag(m_config, "discordOnlyGame", true);
 		d.hideIdle = linkFlag(m_config, "discordHideIdle", false);
 		d.cover = linkFlag(m_config, "discordCover", true);
+		d.icon = linkFlag(m_config, "discordIcon", false);
 		Link::Discord::SetOptions(d);
 	}
 #endif
@@ -371,22 +372,31 @@ void Window::linkBuildMenu() {
 	submenu("menu.clock", "linkClock", "link");
 	action("clock.none", "linkClockInfo", []() {}, "linkClock")->setEnabled(false);
 	m_actions.addSeparator("linkClock");
-	action("clock.fwd", "linkClockFwd", [this]() { linkSetJump(m_linkJumpDays + 1); }, "linkClock");
-	action("clock.back", "linkClockBack", [this]() { linkSetJump(m_linkJumpDays - 1); }, "linkClock");
+	action("clock.fwd", "linkClockFwd", [this]() { linkSetJump(m_linkJumpHours + 24); }, "linkClock");
+	action("clock.back", "linkClockBack", [this]() { linkSetJump(m_linkJumpHours - 24); }, "linkClock");
+	action("clock.fwdh", "linkClockFwdH", [this]() { linkSetJump(m_linkJumpHours + 1); }, "linkClock");
+	action("clock.backh", "linkClockBackH", [this]() { linkSetJump(m_linkJumpHours - 1); }, "linkClock");
 	action("clock.set", "linkClockSet", [this]() {
 		bool ok = false;
-		const int d = QInputDialog::getInt(this, Link::Tr("menu.clock"), Link::Tr("clock.set.ask"), m_linkJumpDays, -3650, 3650, 1, &ok);
+		const int d = QInputDialog::getInt(this, Link::Tr("menu.clock"), Link::Tr("clock.set.ask"), m_linkJumpHours / 24, -3650, 3650, 1, &ok);
 		if (ok) {
-			linkSetJump(d);
+			linkSetJump(d * 24 + m_linkJumpHours % 24);
+		}
+	}, "linkClock");
+	action("clock.sethour", "linkClockSetHour", [this]() {
+		bool ok = false;
+		const int h = QInputDialog::getInt(this, Link::Tr("menu.clock"), Link::Tr("clock.sethour.ask"), linkGameTime().time().hour(), 0, 23, 1, &ok);
+		if (ok) {
+			linkSetJump(m_linkJumpHours + (h - linkGameTime().time().hour() + 24) % 24);
 		}
 	}, "linkClock");
 	action("clock.reset", "linkClockReset", [this]() { linkSetJump(0); }, "linkClock");
 	m_linkRelabel.append([this]() {
 		if (Action* a = m_actions.getAction("linkClockInfo")) {
-			a->setVisibleName(m_linkJumpDays == 0 ? Link::Tr("clock.none") : Link::Tr("clock.info").arg(linkJumpText(m_linkJumpDays)));
+			a->setVisibleName(m_linkJumpHours == 0 ? Link::Tr("clock.none") : Link::Tr("clock.info").arg(linkJumpText(m_linkJumpHours)));
 		}
 		if (Action* a = m_actions.getAction("linkClockReset")) {
-			a->setEnabled(m_linkJumpDays != 0);
+			a->setEnabled(m_linkJumpHours != 0);
 		}
 	});
 
@@ -558,6 +568,7 @@ void Window::linkBuildMenu() {
 		discord("discord.game", "linkDiscordGame", "discordGame", d.showGame, &O::showGame);
 		discord("discord.only", "linkDiscordOnly", "discordOnlyGame", d.onlyGame, &O::onlyGame);
 		discord("discord.cover", "linkDiscordCover", "discordCover", d.cover, &O::cover);
+		discord("discord.icon", "linkDiscordIcon", "discordIcon", d.icon, &O::icon);
 		discord("discord.idle", "linkDiscordIdle", "discordHideIdle", d.hideIdle, &O::hideIdle);
 	}
 #endif
@@ -943,6 +954,29 @@ void Window::linkConsoleTick(int state) {
 			}
 		}
 	}
+	// the 3DS needs to know: sleep when closed, or stay awake (the game runs on); the time jump
+	// (shown there) and the PC's time. Again if it did not arrive
+	{
+		static std::atomic<uint32_t> sentConn { 0 };
+		static std::atomic<int64_t> sentFor { 0 };
+		static std::atomic<bool> sending { false };
+		static qint64 lastTry = 0;
+		const uint32_t opts = m_linkPauseOnLid ? 0 : LINK_OPT_KEEP_AWAKE;
+		const uint32_t conn = Link::Mgba::ConnectionCount();
+		const int64_t want = (int64_t) m_linkJumpHours * 2 + (opts ? 1 : 0);
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		if (state == 2 && (conn != sentConn || want != sentFor) && !sending && now - lastTry > 1000) {
+			lastTry = now;
+			sending = true;
+			Link::Background([opts, conn, want] {
+				if (Link::Get().SetOptions(opts)) {
+					sentFor = want;
+					sentConn = conn;
+				}
+				sending = false;
+			});
+		}
+	}
 	// battery/WiFi at the top right of the picture: always (fixed or slowly moving, kind to
 	// OLED screens) or for a few seconds every 5..60 minutes (and after each connect)
 	int shown = 0;
@@ -969,7 +1003,15 @@ void Window::linkConsoleTick(int state) {
 		shown = 0;
 	}
 	if (m_display) {
-		const QString text = shown && m_controller ? linkStatusText() : QString();
+		QString text = shown && m_controller ? linkStatusText() : QString();
+		// a time jump is on: always a line (fixed), so it is not forgotten (as in melonDS-Link)
+		if (m_linkJumpHours != 0 && m_controller && (!m_linkStatusBigOnly || linkWindowBig())) {
+			const QString jump = Link::Tr("clock.info").arg(linkJumpText(m_linkJumpHours));
+			text = text.isEmpty() ? jump : jump + "\n" + text;
+			if (!shown) {
+				shown = 1;
+			}
+		}
 		m_display->setLinkStatus(text, text.isEmpty() ? 0 : shown);
 		// closed (or gone) while it plays the game here: paused, and black if wanted
 		m_display->setLinkBlackout(m_linkBlackout && m_controller && m_controller->isPaused() &&
@@ -1043,33 +1085,50 @@ bool Window::nativeEvent(const QByteArray& eventType, void* message, long* resul
 }
 #endif
 
-// "+1 day", "-3 days"
-QString Window::linkJumpText(int days) const {
-	return Link::Tr(std::abs(days) == 1 ? "clock.day" : "clock.days").arg((days > 0 ? "+" : "") + QString::number(days));
+// "+1 day", "-3 days", "+5 hours", "+1 day 5 hours"
+QString Window::linkJumpText(int hours) const {
+	const QString sign = hours > 0 ? QStringLiteral("+") : QStringLiteral("-");
+	const int days = std::abs(hours) / 24;
+	const int rest = std::abs(hours) % 24;
+	QStringList parts;
+	if (days) {
+		parts << Link::Tr(days == 1 ? "clock.day" : "clock.days").arg(days);
+	}
+	if (rest) {
+		parts << Link::Tr(rest == 1 ? "clock.hour" : "clock.hours").arg(rest);
+	}
+	return sign + parts.join(' ');
+}
+
+// what the game's clock shows now
+QDateTime Window::linkGameTime() const {
+	return QDateTime::currentDateTime().addSecs((qint64) m_linkJumpHours * 3600);
 }
 
 // the game's clock jumps: at once in the game that runs, kept for the next start
-void Window::linkSetJump(int days) {
-	days = std::clamp(days, -3650, 3650);
-	if (days == m_linkJumpDays) {
+void Window::linkSetJump(int hours) {
+	hours = std::clamp(hours, -kMaxJumpHours, kMaxJumpHours);
+	if (hours == m_linkJumpHours) {
 		return;
 	}
-	m_linkJumpDays = days;
-	m_config->setQtOption("timeJumpDays", days, "link");
+	m_linkJumpHours = hours;
+	m_config->setQtOption("timeJumpDays", hours / 24, "link");
+	m_config->setQtOption("timeJumpHours", hours % 24, "link");
 	m_config->write();
-	mRTCSetTimeJump((int64_t) days * 86400);
-	Link::Get().timeJump = (int64_t) days * 86400;
-	Link::Session::Log("clock: time jump " + std::to_string(days) + " days");
-	linkShowMessage(days == 0 ? Link::Tr("clock.real") : Link::Tr("clock.now").arg(linkJumpText(days)));
+	mRTCSetTimeJump((int64_t) hours * 3600);
+	Link::Get().timeJump = (int64_t) hours * 3600;
+	Link::Session::Log("clock: time jump " + std::to_string(hours) + " hours");
+	linkShowMessage(hours == 0 ? Link::Tr("clock.real")
+	                           : Link::Tr("clock.now").arg(linkJumpText(hours), linkGameTime().toString("dd.MM.yyyy HH:mm")));
 	linkRetranslate();
 }
 
 // connecting with a time jump: undo it first (the 3DS would get saves of another day)
 bool Window::linkJumpNeutralForConnect() {
-	if (m_linkJumpDays == 0) {
+	if (m_linkJumpHours == 0) {
 		return true;
 	}
-	if (QMessageBox::question(this, QStringLiteral("mGBA-Link"), Link::Tr("clock.connect").arg(linkJumpText(m_linkJumpDays))) != QMessageBox::Yes) {
+	if (QMessageBox::question(this, QStringLiteral("mGBA-Link"), Link::Tr("clock.connect").arg(linkJumpText(m_linkJumpHours))) != QMessageBox::Yes) {
 		return false;
 	}
 	linkSetJump(0);
@@ -1102,7 +1161,7 @@ void Window::linkDiscordGame() {
 		                                                                              : QStringLiteral("Nintendo_-_Game_Boy");
 	}
 #endif
-	QStringList covers;
+	QStringList covers, titles;
 	for (QString n : {db, file}) {
 		if (n.isEmpty()) {
 			continue;
@@ -1111,13 +1170,15 @@ void Window::linkDiscordGame() {
 		for (const QChar c : QStringLiteral("&*/:`<>?\\|\"")) {
 			n.replace(c, QLatin1Char('_'));
 		}
-		const QString url = QStringLiteral("https://raw.githubusercontent.com/libretro-thumbnails/%1/master/Named_Boxarts/%2.png")
-		                        .arg(system, QString::fromLatin1(QUrl::toPercentEncoding(n, "(),!'")));
-		if (!covers.contains(url)) {
-			covers << url;
-		}
+		const QString enc = QString::fromLatin1(QUrl::toPercentEncoding(n, "(),!'"));
+		const QString url = QStringLiteral("https://raw.githubusercontent.com/libretro-thumbnails/%1/master/%2/%3.png");
+		// (all three at once: the name has "%20" in it)
+		covers << url.arg(system, QStringLiteral("Named_Boxarts"), enc);
+		titles << url.arg(system, QStringLiteral("Named_Titles"), enc);
 	}
-	Link::Discord::GameStarted(name, covers);
+	covers.removeDuplicates();
+	titles.removeDuplicates();
+	Link::Discord::GameStarted(name, covers, titles);
 #endif
 }
 

@@ -1329,7 +1329,7 @@ void Window::linkSetup() {
 	const QVariant autoconnect = m_config->getQtOption("autoconnect", "link");
 	const QStringList hosts = linkStartHosts();
 	if ((autoconnect.isNull() || autoconnect.toBool()) && !hosts.isEmpty()) {
-		if (m_linkJumpDays == 0) {
+		if (m_linkJumpHours == 0) {
 			Link::Mgba::Connect(hosts.first(), hosts);
 		} else {
 			// (a time jump is on: asked once the window is there)

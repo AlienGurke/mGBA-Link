@@ -369,6 +369,19 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 		if (available > STRETCH_IN) {
 			available = STRETCH_IN;
 		}
+		if (audioContext->sync->audioWait) {
+			// a set speed: only what is played in this time at that speed. The emulation waits
+			// for the rest to be taken (all of it taken each time: up to 8 times as fast)
+			audioContext->stretchDue += len * audioContext->sync->audioStretch;
+			int take = (int) audioContext->stretchDue;
+			if (available > take) {
+				available = take;
+			}
+			audioContext->stretchDue -= available;
+			if (audioContext->stretchDue > len) {
+				audioContext->stretchDue = len;   // (the PC is too slow: not made up for later)
+			}
+		}
 		blip_read_samples(left, audioContext->stretchIn, available, 1);
 		blip_read_samples(right, audioContext->stretchIn + 1, available, 1);
 		mCoreSyncConsumeAudio(audioContext->sync);
@@ -394,6 +407,7 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 		_lastFull = false;   // (not counted as running dry)
 		return;
 	}
+	audioContext->stretchDue = 0;
 	if (audioContext->stretching && audioContext->stretchIn) {
 		// back to normal speed: what was held for fast forward is left out - the emulation would
 		// stand still until all of it has been played
