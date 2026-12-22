@@ -1443,6 +1443,7 @@ void Window::linkTick() {
 		bar->hide();
 	}
 	linkConsoleTick(state);
+	Link::Session::Get().SetSaveDir(m_config->getOption("savegamePath").toStdString());
 	linkGames(state);
 #ifdef USE_DISCORD_RPC
 	Link::Discord::Tick();

@@ -6,26 +6,41 @@
 
 #include <algorithm>
 #include <cmath>
-#include <memory>
 
 namespace Link
 {
 namespace Stretch
 {
-int Run(const int16_t* in, int inFrames, int16_t* out, int outFrames, int rate, bool restart)
+namespace
 {
-    static std::unique_ptr<soundtouch::SoundTouch> st;
-    static int stRate = 0;
-    static double ratio = 1.0;
-    static bool first = true;
-    if (outFrames <= 0 || rate <= 0) return 0;
-    if (!st || stRate != rate)
+struct State
+{
+    soundtouch::SoundTouch st;
+    int rate = 0;
+    double ratio = 1.0;
+    bool first = true;
+};
+}
+
+int Run(void** state, const int16_t* in, int inFrames, int16_t* out, int outFrames, int rate, bool restart)
+{
+    State* s = static_cast<State*>(*state);
+    if (outFrames <= 0 || rate <= 0)
     {
-        st = std::make_unique<soundtouch::SoundTouch>();
+        delete s;
+        *state = nullptr;
+        return 0;
+    }
+    if (!s) *state = s = new State;
+    soundtouch::SoundTouch* st = &s->st;
+    double& ratio = s->ratio;
+    bool& first = s->first;
+    if (s->rate != rate)
+    {
         st->setChannels(2);
         st->setSampleRate((unsigned)rate);
         st->setPitch(1.0);
-        stRate = rate;
+        s->rate = rate;
         restart = true;
     }
     if (restart)

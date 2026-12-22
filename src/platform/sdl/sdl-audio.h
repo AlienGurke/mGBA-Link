@@ -38,6 +38,14 @@ struct mSDLAudio {
 
 	struct mCore* core;
 	struct mCoreSync* sync;
+
+	// mGBA-Link: fast forward at the same pitch (of this device: every window has its own)
+	void* stretcher;         // see mSDLAudioStretcher
+	int16_t* stretchIn;
+	bool counted;            // (in the number of open devices)
+	bool stretching;
+	bool smooth;             // the next piece does not follow the last one (faded in)
+	short lastOut[2];
 };
 
 struct mCoreThread;
@@ -51,7 +59,8 @@ unsigned mSDLAudioTakeGaps(void);
 
 // mGBA-Link: shortens sound at the same pitch (fast forward): `in` (stereo) goes in, up to
 // `outFrames` come out, how many is returned; `restart`: begin anew. Called by the sound thread.
-typedef int (*mSDLAudioStretcher)(const int16_t* in, int inFrames, int16_t* out, int outFrames, int rate, bool restart);
+// `state`: one per device, NULL at first; outFrames 0: given back.
+typedef int (*mSDLAudioStretcher)(void** state, const int16_t* in, int inFrames, int16_t* out, int outFrames, int rate, bool restart);
 void mSDLAudioSetStretcher(mSDLAudioStretcher);
 bool mSDLAudioCanStretch(void);
 

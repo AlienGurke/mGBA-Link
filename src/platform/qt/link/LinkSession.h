@@ -132,6 +132,8 @@ public:
 
     // the game started from the 3DS last ("" = none)
     std::string ActiveGame() { std::lock_guard<std::mutex> l(activeMutex); return activeGameName; }
+    /// where the saves of the games are (mGBA's setting; "" = next to the ROMs)
+    void SetSaveDir(const std::string& dir);
 
     // --- save backups on the PC ---
     struct Backup { std::string path, when; uint64_t size = 0; };

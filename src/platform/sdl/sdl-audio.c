@@ -5,6 +5,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include "sdl-audio.h"
 
+#include <stdlib.h>
+
 #include <stdio.h>
 
 #include <mgba/core/core.h>
@@ -35,7 +37,7 @@ static unsigned _calls;
 static char _driverInfo[96];
 
 static mSDLAudioStretcher _stretcher;
-static bool _deviceOpen;
+static int _devices;   // open ones
 static bool _preferDirectSound;
 
 void mSDLAudioSetStretcher(mSDLAudioStretcher stretcher) {
@@ -43,7 +45,7 @@ void mSDLAudioSetStretcher(mSDLAudioStretcher stretcher) {
 }
 
 bool mSDLAudioCanStretch(void) {
-	return _stretcher && __atomic_load_n(&_deviceOpen, __ATOMIC_ACQUIRE);
+	return _stretcher && __atomic_load_n(&_devices, __ATOMIC_ACQUIRE) > 0;
 }
 
 void mSDLAudioPreferDirectSound(bool prefer) {
@@ -252,14 +254,19 @@ audioReady:
 		SDL_PauseAudio(0);
 #endif
 	}
-	__atomic_store_n(&_deviceOpen, true, __ATOMIC_RELEASE);
+	if (!context->counted) {
+		context->counted = true;
+		__atomic_fetch_add(&_devices, 1, __ATOMIC_RELEASE);
+	}
 
 	return true;
 }
 
 void mSDLDeinitAudio(struct mSDLAudio* context) {
-	UNUSED(context);
-	__atomic_store_n(&_deviceOpen, false, __ATOMIC_RELEASE);
+	if (context->counted) {
+		context->counted = false;
+		__atomic_fetch_sub(&_devices, 1, __ATOMIC_RELEASE);
+	}
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 	SDL_PauseAudioDevice(context->deviceId, 1);
 	SDL_CloseAudioDevice(context->deviceId);
@@ -268,6 +275,14 @@ void mSDLDeinitAudio(struct mSDLAudio* context) {
 	SDL_CloseAudio();
 #endif
 	SDL_QuitSubSystem(SDL_INIT_AUDIO);
+	// (the sound thread is gone now)
+	if (context->stretcher && _stretcher) {
+		_stretcher(&context->stretcher, NULL, 0, NULL, 0, 0, false);
+	}
+	free(context->stretchIn);
+	context->stretchIn = NULL;
+	context->stretching = false;
+	context->smooth = false;
 }
 
 void mSDLPauseAudio(struct mSDLAudio* context) {
@@ -306,15 +321,11 @@ static void _fadeRest(short* out, int available, int len, int ch) {
 // fast forward: the sound was made at normal speed, so there is several times too much of it -
 // all of it goes through the stretcher, which plays it faster at the same pitch
 #define STRETCH_IN 0x4000
-static int16_t _stretchIn[STRETCH_IN * 2];
-static bool _stretching;
-static bool _smooth;            // the next piece does not follow the last one (faded in)
-static short _lastOut[2];
 
-static void _smoothStart(short* out, int len) {
+static void _smoothStart(const short* last, short* out, int len) {
 	int n = len < 128 ? len : 128;
-	int dl = _lastOut[0] - out[0];
-	int dr = _lastOut[1] - out[1];
+	int dl = last[0] - out[0];
+	int dr = last[1] - out[1];
 	int i;
 	for (i = 0; i < n; ++i) {
 		int l = out[i * 2] + dl * (n - i) / n;
@@ -353,34 +364,49 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	__atomic_fetch_add(&_consumed, (uint64_t) len, __ATOMIC_RELAXED);
 	__atomic_fetch_add(&_calls, 1, __ATOMIC_RELAXED);
 	int available = blip_samples_avail(left);
-	if (audioContext->sync && audioContext->sync->audioStretch > 1 && _stretcher && audioContext->obtainedSpec.channels == 2) {
+	if (audioContext->sync && audioContext->sync->audioStretch > 1 && _stretcher && audioContext->obtainedSpec.channels == 2 &&
+	    (audioContext->stretchIn || (audioContext->stretchIn = malloc(STRETCH_IN * 2 * sizeof(int16_t))))) {
 		if (available > STRETCH_IN) {
 			available = STRETCH_IN;
 		}
-		blip_read_samples(left, _stretchIn, available, 1);
-		blip_read_samples(right, _stretchIn + 1, available, 1);
+		blip_read_samples(left, audioContext->stretchIn, available, 1);
+		blip_read_samples(right, audioContext->stretchIn + 1, available, 1);
 		mCoreSyncConsumeAudio(audioContext->sync);
 		short* out = (short*) data;
-		int got = _stretcher(_stretchIn, available, out, len, audioContext->obtainedSpec.freq, !_stretching);
-		if (got > 0 && (!_stretching || _smooth)) {
-			_smoothStart(out, got);
+		int got = _stretcher(&audioContext->stretcher, audioContext->stretchIn, available, out, len, audioContext->obtainedSpec.freq, !audioContext->stretching);
+		if (got > 0 && (!audioContext->stretching || audioContext->smooth)) {
+			_smoothStart(audioContext->lastOut, out, got);
 		}
-		if (got <= 0 && !_stretching) {
+		if (got <= 0 && !audioContext->stretching) {
 			// (the stretcher needs some sound first: the last value fades out meanwhile)
 			int i;
 			for (i = 0; i < len; ++i) {
-				out[i * 2] = _lastOut[0] * (len - 1 - i) / len;
-				out[i * 2 + 1] = _lastOut[1] * (len - 1 - i) / len;
+				out[i * 2] = audioContext->lastOut[0] * (len - 1 - i) / len;
+				out[i * 2 + 1] = audioContext->lastOut[1] * (len - 1 - i) / len;
 			}
 		} else if (got < len) {
 			_fadeRest(out, got > 0 ? got : 0, len, 2);
 		}
-		_smooth = got < len;
-		_stretching = true;
-		_lastOut[0] = out[(len - 1) * 2];
-		_lastOut[1] = out[(len - 1) * 2 + 1];
+		audioContext->smooth = got < len;
+		audioContext->stretching = true;
+		audioContext->lastOut[0] = out[(len - 1) * 2];
+		audioContext->lastOut[1] = out[(len - 1) * 2 + 1];
 		_lastFull = false;   // (not counted as running dry)
 		return;
+	}
+	if (audioContext->stretching && audioContext->stretchIn) {
+		// back to normal speed: what was held for fast forward is left out - the emulation would
+		// stand still until all of it has been played
+		int keep = (int) audioContext->samples > len ? (int) audioContext->samples : len;
+		int extra = available - keep;
+		if (extra > STRETCH_IN) {
+			extra = STRETCH_IN;
+		}
+		if (extra > 0) {
+			blip_read_samples(left, audioContext->stretchIn, extra, 1);
+			blip_read_samples(right, audioContext->stretchIn + 1, extra, 1);
+			available -= extra;
+		}
 	}
 	if (available > len) {
 		available = len;
@@ -403,14 +429,14 @@ static void _mSDLAudioCallback(void* context, Uint8* data, int len) {
 	}
 	if (audioContext->obtainedSpec.channels == 2 && len > 0) {
 		short* out = (short*) data;
-		if (_stretching && available > 0) {
+		if (audioContext->stretching && available > 0) {
 			// back to normal speed: the sound goes on somewhere else, without a click
-			_smoothStart(out, available);
-			_stretching = false;
-			_smooth = false;
+			_smoothStart(audioContext->lastOut, out, available);
+			audioContext->stretching = false;
+			audioContext->smooth = false;
 		}
-		_lastOut[0] = out[(len - 1) * 2];
-		_lastOut[1] = out[(len - 1) * 2 + 1];
+		audioContext->lastOut[0] = out[(len - 1) * 2];
+		audioContext->lastOut[1] = out[(len - 1) * 2 + 1];
 	}
 	_clickCheck((const short*) data, len, audioContext->obtainedSpec.channels);
 }

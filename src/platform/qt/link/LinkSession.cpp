@@ -764,6 +764,12 @@ void Session::RestoreFrom3ds(const std::string& romPath, int index, uint32_t tok
     });
 }
 
+void Session::SetSaveDir(const std::string& dir)
+{
+    std::lock_guard<std::mutex> lock(activeMutex);
+    lastSaveDir = dir;
+}
+
 std::string Session::RestoreBackup(const std::string& romDir, const std::string& romName, const std::string& backupPath)
 {
     const std::string game = stripExt(romName);

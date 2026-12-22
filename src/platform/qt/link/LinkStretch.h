@@ -9,6 +9,6 @@ namespace Link
 namespace Stretch
 {
 // see mSDLAudioStretcher in sdl-audio.h (called by the sound thread only)
-int Run(const int16_t* in, int inFrames, int16_t* out, int outFrames, int rate, bool restart);
+int Run(void** state, const int16_t* in, int inFrames, int16_t* out, int outFrames, int rate, bool restart);
 }
 }
