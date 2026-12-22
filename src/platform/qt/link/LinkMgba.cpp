@@ -12,6 +12,7 @@
 #include "LinkFramePacer.h"
 
 #include <atomic>
+#include <cmath>
 #include <chrono>
 
 #include <QCoreApplication>
@@ -333,6 +334,38 @@ void emuFrameDone(int64_t now)
 }
 }
 
+namespace
+{
+// Fast forward: which frames go to the 3DS. Every 2nd at double speed, every 3rd at triple ...
+// so about 60 a second, always the same step apart. (Only "at most every 8 ms" before: at double
+// speed frames come every 8.3 ms, the 3DS got them 1 or 2 frames apart in turn and only ~39 a
+// second - log 22.12. 21:47)
+bool fastForwardPick(uint64_t frame, int64_t now)
+{
+    static int64_t lastUs = 0;      // (emulation thread)
+    static double perFrame = 0;     // us, smoothed; 0: just begun
+    const int64_t d = now - lastUs;
+    lastUs = now;
+    if (d > 200000) perFrame = 0;   // (not fast forwarding meanwhile)
+    else if (d > 0) perFrame = perFrame > 0 ? perFrame * 0.95 + d * 0.05 : 8333;
+    if (perFrame <= 0) return true;
+    const uint64_t step = (uint64_t)std::clamp(std::lround(16667.0 / perFrame), 1L, 30L);
+    return frame % step == 0;
+}
+
+// The number a picture carries is what the 3DS spaces the pictures by (1 = a 60th of a second).
+// Fast forward: one step for each picture sent, whatever the game's frames between them - or
+// the 3DS would show them at the normal speed and fall behind
+uint64_t linkFrameNumber(uint64_t frame, bool fastForward)
+{
+    static uint64_t last = 0;       // (emulation thread)
+    static uint64_t offset = 0;     // (wraps like the sum)
+    if (fastForward) offset = last + 1 - frame;
+    last = frame + offset;
+    return last;
+}
+}
+
 void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride, uint64_t frame, bool fastForward)
 {
     const int64_t t0 = nowUs();
@@ -344,11 +377,9 @@ void Frame(const uint32_t* px, unsigned width, unsigned height, unsigned stride,
     // every frame at normal speed: mGBA makes them in small bursts (two within a few ms, as
     // the sound takes them) - a time limit dropped every second one of those and the 3DS got
     // about 30 pictures a second. The pictures carry the frame number, so the 3DS shows them
-    // evenly. Fast forward: at most every 8 ms (far more frames than the WiFi takes)
-    static int64_t last = 0;   // (emulation thread)
-    if (fastForward && t0 - last < 8000) return;
-    last = t0;
-    c.SubmitGba(px, false, frame, stride);
+    // evenly. Fast forward: about 60 a second (far more frames than the WiFi takes)
+    if (fastForward && !fastForwardPick(frame, t0)) return;
+    c.SubmitGba(px, false, linkFrameNumber(frame, fastForward), stride);
 }
 
 namespace
@@ -356,28 +387,24 @@ namespace
 // FrameGL -> painter thread: the last frame finished with the OpenGL renderer (0: none yet)
 std::atomic<uint64_t> g_glSeq { 0 };
 std::atomic<uint64_t> g_glFrame { 0 };
-std::atomic<bool> g_glFastForward { false };
 }
 
 void FrameGL(uint64_t frame, bool fastForward)
 {
-    emuFrameDone(nowUs());
-    g_glFrame.store(frame, std::memory_order_relaxed);
-    g_glFastForward.store(fastForward, std::memory_order_relaxed);
+    const int64_t now = nowUs();
+    emuFrameDone(now);
+    if (fastForward && !fastForwardPick(frame, now)) return;
+    g_glFrame.store(linkFrameNumber(frame, fastForward), std::memory_order_relaxed);
     g_glSeq.fetch_add(1, std::memory_order_release);
 }
 
 bool WantsGLFrame(uint64_t& frame)
 {
     static uint64_t lastSeq = 0;    // (painter thread)
-    static int64_t lastUs = 0;
     const uint64_t seq = g_glSeq.load(std::memory_order_acquire);
     if (seq == lastSeq) return false;
     if (!Get().WantsVideo()) { lastSeq = seq; return false; }
-    const int64_t now = nowUs();
-    if (g_glFastForward.load(std::memory_order_relaxed) && now - lastUs < 8000) return false;
     lastSeq = seq;
-    lastUs = now;
     frame = g_glFrame.load(std::memory_order_relaxed);
     return true;
 }
