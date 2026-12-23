@@ -108,6 +108,16 @@ bool eye(vec2 p, vec2 q, vec3 s, vec3 t, int r) {
 	return like(o - v, r, cp) + like(o + v, r, cp) + like(o - h, r, cp) + like(o + h, r, cp) > 0.5;
 }
 
+bool grey(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)) < 0.09; }
+
+// Writing: p and q, two dark grey pixels that touch only across a corner, s and t (paper, shadow)
+// between them. xBRZ may join the paper instead and cut the letter (the W of Pokemon's font) -
+// the strokes of a letter always belong together
+bool ink(vec3 p, vec3 q, vec3 s, vec3 t) {
+	return grey(p) && grey(s) && grey(t) && p == q && s != p && t != p &&
+	       min(light(s), light(t)) > 0.7 && light(p) < 0.5;
+}
+
 // how the bottom right corner (turned by r) of the pixel is blended
 float cornerBlend(int r) {
 	vec3 B = S(0.0, -1.0, r), C = S(1.0, -1.0, r), D = S(-1.0, 0.0, r), E = S(0.0, 0.0, r);
@@ -115,6 +125,10 @@ float cornerBlend(int r) {
 	if ((E == F && H == I) || (E == H && F == I)) return BLEND_NONE;
 	float hf = dist(G, E) + dist(E, C) + dist(S(0.0, 2.0, r), I) + dist(I, S(2.0, 0.0, r)) + 4.0 * dist(H, F);
 	float ei = dist(D, H) + dist(H, S(1.0, 2.0, r)) + dist(B, F) + dist(F, S(2.0, 1.0, r)) + 4.0 * dist(E, I);
+	if (ink(E, I, F, H)) return BLEND_NONE;
+	if (ink(F, H, E, I)) {
+		return hf < ei && DOMINANT_DIRECTION_THRESHOLD * hf < ei ? BLEND_DOMINANT : BLEND_NORMAL;
+	}
 	if (eye(vec2(0.0), vec2(1.0, 1.0), F, H, r)) return BLEND_NORMAL;   // (round towards each other)
 	if (hf < ei && E != F && E != H) {
 		if (eye(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NONE;
