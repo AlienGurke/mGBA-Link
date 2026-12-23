@@ -218,6 +218,7 @@ bool TakeStopRequest() { return Get().TakeStopRequest(); }
 bool TakeResumeRequest() { return Get().TakeResumeRequest(); }
 bool TakeScreenshotRequest() { return Get().TakeScreenshotRequest(); }
 bool MenuPause() { return Get().GetState() == State::Connected && Get().menuPause.load(); }
+bool StateKnown() { return Get().stateKnown.load(); }
 bool LidClosed() { return Get().GetState() == State::Connected && Get().GetConsoleState().lidClosed; }
 bool FastForwarding()
 {

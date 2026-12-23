@@ -1024,7 +1024,8 @@ void Window::linkConsoleTick(int state) {
 		m_display->setLinkStatus(text, text.isEmpty() ? 0 : shown);
 		// closed (or gone) while it plays the game here: paused, and black if wanted
 		m_display->setLinkBlackout(m_linkBlackout && m_controller && m_controller->isPaused() &&
-		                           (m_linkPausedByLid || m_linkPausedByLoss));
+		                           (m_linkPausedByLid ||
+		                            (m_linkPausedByLoss && Link::Get().GetState() != Link::State::Connected)));
 	}
 }
 

@@ -96,6 +96,7 @@ bool TakeStopRequest();
 bool TakeResumeRequest();
 bool TakeScreenshotRequest();
 bool MenuPause();          // its menu is open and its setting says: pause meanwhile
+bool StateKnown(); // the 3DS has told its state (lid, menu) on this connection
 bool LidClosed();          // closed (awake)
 bool FastForwarding();     // ZR (or a double tap) on the 3DS
 bool FastForwardMute();    // its setting: no sound while fast forwarding

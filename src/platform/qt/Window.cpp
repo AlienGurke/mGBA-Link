@@ -1492,23 +1492,35 @@ void Window::linkGames(int state) {
 	// when another emulator is picked there: nobody plays this game then
 	const bool active = Link::Mgba::ActiveOn3ds();
 	const bool menu = Link::Mgba::MenuPause();
-	if (menu && active && !m_linkPausedByMenu && m_controller && !m_controller->isPaused()) {
+	if (menu && active && !m_linkPausedByMenu && m_controller &&
+	    (!m_controller->isPaused() || m_linkPausedByLoss || m_linkPausedByLid)) {
+		// (also when it is paused already since the 3DS was away: closing the menu then
+		// continues the game)
 		m_controller->setPaused(true);
 		m_linkPausedByMenu = true;
 	} else if (!menu && m_linkPausedByMenu) {
 		m_linkPausedByMenu = false;
+		if (state == 2) {
+			m_linkPausedByLoss = false; // the menu was closed on the 3DS: back in the game
+		}
 		if (m_controller && m_controller->isPaused() && !m_linkPausedByLid && !m_linkPausedByLoss) {
 			m_controller->setPaused(false);
 		}
 	}
 	// closed: paused until it is opened again
 	const bool lid = m_linkPauseOnLid && active && Link::Mgba::LidClosed();
-	if (lid && !m_linkPausedByLid && m_controller && !m_controller->isPaused()) {
+	if (lid && !m_linkPausedByLid && m_controller &&
+	    (!m_controller->isPaused() || m_linkPausedByMenu || m_linkPausedByLoss)) {
+		// (closed with the 3DS Link menu open: paused already, but closed all the same - black)
+		m_linkLidOnly = !m_controller->isPaused() && !m_linkPausedByMenu;
 		m_controller->setPaused(true);
 		m_linkPausedByLid = true;
 		linkNote(Link::Note::Pause, Link::Mgba::Tr("pause.lid"));
-	} else if (!lid && m_linkPausedByLid && state == 2) {
+	} else if (!lid && m_linkPausedByLid && state == 2 && Link::Mgba::StateKnown()) {
 		m_linkPausedByLid = false;
+		if (m_linkLidOnly) {
+			m_linkPausedByLoss = false; // (from the menu: until the 3DS is back in the game)
+		}
 		if (m_controller && m_controller->isPaused() && !m_linkPausedByMenu && !m_linkPausedByLoss) {
 			m_controller->setPaused(false);
 			linkNote(Link::Note::Pause, Link::Mgba::Tr("pause.resumed"));

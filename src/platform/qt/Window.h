@@ -256,6 +256,7 @@ private:
 	int m_linkLastState = -1;
 	bool m_linkPausedByMenu = false;
 	bool m_linkPausedByLid = false;
+	bool m_linkLidOnly = false; // closed during the game, not with the menu open
 	bool m_linkPausedByLoss = false;
 	QString m_linkSentGame = QStringLiteral("\x01");
 	uint32_t m_linkSentConn = 0;
