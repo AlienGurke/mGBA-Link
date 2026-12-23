@@ -243,6 +243,7 @@ private:
 	int m_linkStatusMode = 0;
 	bool m_linkStatusBattery = true;
 	bool m_linkStatusWifi = true;
+	bool m_linkStatusFf = false; // fast forward from the 3DS as a line below them
 	QString m_linkStatusTitle;
 	bool m_linkStatusBigOnly = false;
 	bool m_linkBlackout = true;

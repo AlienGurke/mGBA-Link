@@ -28,7 +28,8 @@ public:
 	// mGBA-Link: 3DS battery/WiFi at the top right (mode 0 off, 1 fixed, 2 moving slightly,
 	// 3 moving over a bigger area - kind to OLED screens), and all black while the 3DS is
 	// closed or gone (the game paused)
-	void setLinkStatus(const QString& text, int mode);
+	// extra: how many lines at the end come and go (the others keep their place)
+	void setLinkStatus(const QString& text, int mode, int extra = 0);
 	bool setLinkBlackout(bool on);   // true: changed
 	bool hasLinkOverlay() const { return m_blackout || m_statusMode.load() != 0; }
 
@@ -49,6 +50,8 @@ private:
 	std::atomic<int> m_statusMode{0};
 	QPixmap m_statusPixmap;
 	QSizeF m_statusBox;
+	int m_statusExtra = 0;
+	qreal m_statusExtraHeight = 0;
 	std::atomic<bool> m_blackout{false};
 	QStaticText m_message;
 	qreal m_scaleFactor = 1;

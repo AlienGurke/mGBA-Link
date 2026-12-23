@@ -102,6 +102,7 @@ void MessagePainter::redrawStatus() {
 		width = std::max(width, fm.horizontalAdvance(line));
 	}
 	const qreal lineHeight = fm.lineSpacing();
+	m_statusExtraHeight = lineHeight * m_statusExtra;
 	m_statusBox = QSizeF(width + 2 * pad, lineHeight * lines.size() + pad * 1.2);
 	QPixmap pix(qCeil(m_statusBox.width() * m_scaleFactor), qCeil(m_statusBox.height() * m_scaleFactor));
 	pix.setDevicePixelRatio(m_scaleFactor);
@@ -129,7 +130,7 @@ QPoint MessagePainter::statusPos() const {
 	if (mode == 3) {
 		// back and forth at a constant speed over a bigger area (two unrelated periods), so it
 		// sweeps it evenly - also well away from the corner most of the time
-		const double h = m_statusBox.height();
+		const double h = m_statusBox.height() - m_statusExtraHeight;
 		const double rangeY = std::max(0.0, std::min(h * 6, m_size.height() / 3.0 - h));
 		const double rangeX = 60;
 		auto zigzag = [](double t, double period) {
@@ -146,12 +147,13 @@ QPoint MessagePainter::statusPos() const {
 	return QPoint(m_size.width() - margin - (int) m_statusBox.width() - dx, margin + dy);
 }
 
-void MessagePainter::setLinkStatus(const QString& text, int mode) {
+void MessagePainter::setLinkStatus(const QString& text, int mode, int extra) {
 	QMutexLocker locker(&m_mutex);
-	if (text == m_status.text() && mode == m_statusMode.load()) {
+	if (text == m_status.text() && mode == m_statusMode.load() && extra == m_statusExtra) {
 		return;
 	}
 	m_status.setText(text);
+	m_statusExtra = extra;
 	m_statusMode = text.isEmpty() ? 0 : mode;
 	redrawStatus();
 }

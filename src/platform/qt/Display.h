@@ -80,7 +80,7 @@ public slots:
 
 	void showMessage(const QString& message);
 	// mGBA-Link: 3DS battery/WiFi at the top right; all black while the 3DS is closed
-	void setLinkStatus(const QString& text, int mode) { m_messagePainter.setLinkStatus(text, mode); }
+	void setLinkStatus(const QString& text, int mode, int extra = 0) { m_messagePainter.setLinkStatus(text, mode, extra); }
 	void setLinkBlackout(bool on) {
 		if (m_messagePainter.setLinkBlackout(on)) {
 			forceDraw();

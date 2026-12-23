@@ -240,6 +240,7 @@ void Window::linkApplySettings() {
 #endif
 	m_linkStatusBattery = linkFlag(m_config, "statusBattery", true);
 	m_linkStatusWifi = linkFlag(m_config, "statusWifi", true);
+	m_linkStatusFf = linkFlag(m_config, "statusFf", false);
 	// how the data connection sends (the WiFi test finds the best for this 3DS; until then the
 	// best on average in melonDS-Link's tests)
 	LinkTuning t = {};
@@ -460,6 +461,10 @@ void Window::linkBuildMenu() {
 		toggle("status.show.wifi", "linkStatusWifi", m_linkStatusWifi, [this](bool on) {
 			m_linkStatusWifi = on;
 			m_config->setQtOption("statusWifi", on, "link");
+		}, "linkStatus");
+		toggle("status.ff", "linkStatusFf", m_linkStatusFf, [this](bool on) {
+			m_linkStatusFf = on;
+			m_config->setQtOption("statusFf", on, "link");
 		}, "linkStatus");
 		toggle("status.bigonly", "linkStatusBig", m_linkStatusBigOnly, [this](bool on) {
 			m_linkStatusBigOnly = on;
@@ -1012,16 +1017,18 @@ void Window::linkConsoleTick(int state) {
 				shown = 1;
 			}
 		}
-		// fast forward from the 3DS: always a line - switched on by a double tap it is easily
-		// forgotten (and its sound may be off)
-		if (m_controller && !m_controller->isPaused() && Link::Mgba::FastForwarding()) {
+		// fast forward from the 3DS (setting): below the others, so they keep their place
+		int extra = 0;
+		if (m_linkStatusFf && m_controller && !m_controller->isPaused() && Link::Mgba::FastForwarding() &&
+		    (!m_linkStatusBigOnly || linkWindowBig())) {
 			const QString ff = Link::Tr(Link::Mgba::FastForwardMute() ? "status.ffmute" : "status.ff");
-			text = text.isEmpty() ? ff : ff + "\n" + text;
+			extra = text.isEmpty() ? 0 : 1;
+			text = text.isEmpty() ? ff : text + "\n" + ff;
 			if (!shown) {
 				shown = 1;
 			}
 		}
-		m_display->setLinkStatus(text, text.isEmpty() ? 0 : shown);
+		m_display->setLinkStatus(text, text.isEmpty() ? 0 : shown, extra);
 		// closed (or gone) while it plays the game here: paused, and black if wanted
 		m_display->setLinkBlackout(m_linkBlackout && m_controller && m_controller->isPaused() &&
 		                           (m_linkPausedByLid ||
