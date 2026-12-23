@@ -39,6 +39,7 @@ jobs:
         exe=build/mGBA.exe; echo "exe: $exe"; cp "$exe" out/mGBA.exe
         # the picture filters (Settings > Display > Shaders), as in the official mGBA
         cp -r res/shaders out/shaders
+        cp LICENSE out/LICENSE.txt
         cp res/nointro.dat out/   # (game names)
         find build -maxdepth 1 -name '*.dll' -exec cp {} out/ \;
         ls build/*.exe build/qt/*.exe 2>/dev/null || true

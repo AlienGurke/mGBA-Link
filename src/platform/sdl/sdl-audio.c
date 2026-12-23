@@ -318,13 +318,18 @@ audioReady:
 		}
 	}
 #endif
+	static bool told = false;   // (tried again every 5 s: said once)
 	if (id == 0) {
 #if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
 		wasapiFailed = false;
 #endif
-		mLOG(SDL_AUDIO, ERROR, "Could not open SDL sound system: %s", SDL_GetError());
+		if (!told) {
+			mLOG(SDL_AUDIO, ERROR, "Could not open SDL sound system: %s", SDL_GetError());
+		}
+		told = true;
 		return 0;
 	}
+	told = false;
 	const char* driver = SDL_GetCurrentAudioDriver();
 	snprintf(_driverInfo, sizeof(_driverInfo), "output %s", driver ? driver : "?");
 	return id;

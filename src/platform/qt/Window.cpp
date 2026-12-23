@@ -1492,7 +1492,7 @@ void Window::linkGames(int state) {
 	// when another emulator is picked there: nobody plays this game then
 	const bool active = Link::Mgba::ActiveOn3ds();
 	const bool menu = Link::Mgba::MenuPause();
-	if (menu && !m_linkPausedByMenu && m_controller && !m_controller->isPaused()) {
+	if (menu && active && !m_linkPausedByMenu && m_controller && !m_controller->isPaused()) {
 		m_controller->setPaused(true);
 		m_linkPausedByMenu = true;
 	} else if (!menu && m_linkPausedByMenu) {
