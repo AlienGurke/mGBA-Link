@@ -155,6 +155,7 @@ struct mSDLAudioLink {
 	bool initialized;        // SDL's sound is started for this one
 	bool opened;             // (opening is over, well or not)
 	bool closed;
+	bool released;           // (_jobMutex) the player does not look at it any more: may be freed
 	bool paused;
 	uint32_t lastCall;       // when the sound card last took something
 	uint32_t lastPump;
@@ -190,7 +191,8 @@ static void _linkCallback(void* userdata, Uint8* data, int len) {
 	if (link->context) {
 		link->context->obtainedSpec = link->got;
 	}
-	_mSDLAudioCallback(link->context, data, len);
+	// (paused: silence at once, SDL itself is told a moment later)
+	_mSDLAudioCallback(link->paused ? NULL : link->context, data, len);
 	MutexUnlock(&link->lock);
 }
 
@@ -303,6 +305,13 @@ audioReady:
 	return id;
 }
 
+static bool _givenUp(struct mSDLAudioLink* link) {
+	MutexLock(&_jobMutex);
+	bool gone = link->released;
+	MutexUnlock(&_jobMutex);
+	return gone;
+}
+
 static THREAD_ENTRY _jobLoop(void* unused) {
 	UNUSED(unused);
 	while (true) {
@@ -318,7 +327,15 @@ static THREAD_ENTRY _jobLoop(void* unused) {
 		SDL_AudioDeviceID id = 0;
 		switch (job->what) {
 		case JOB_OPEN:
-			id = _openDevice(link);
+			// (again after a failed opening; not for a player that is gone meanwhile)
+			id = link->deviceId;
+			if (!id && !_givenUp(link)) {
+				if (link->initialized) {
+					SDL_QuitSubSystem(SDL_INIT_AUDIO);
+					link->initialized = false;
+				}
+				id = _openDevice(link);
+			}
 			break;
 		case JOB_RESUME:
 		case JOB_PAUSE:
@@ -349,7 +366,7 @@ static THREAD_ENTRY _jobLoop(void* unused) {
 			// (nobody else knows it any more, except the player waiting in mSDLDeinitAudio)
 			ThreadJoin(&link->pump);
 			MutexLock(&_jobMutex);
-			while (link->want.userdata) {
+			while (!link->released) {
 				ConditionWait(&_doneCond, &_jobMutex);
 			}
 			MutexUnlock(&_jobMutex);
@@ -469,7 +486,7 @@ void mSDLDeinitAudio(struct mSDLAudio* context) {
 		_addJob(link, JOB_CLOSE);
 		_waitJob(&link->closed, CLOSE_WAIT_MS);
 		MutexLock(&_jobMutex);
-		link->want.userdata = NULL;   // (it may be freed now)
+		link->released = true;
 		ConditionWake(&_doneCond);
 		MutexUnlock(&_jobMutex);
 	}
@@ -494,6 +511,12 @@ static void _setPaused(struct mSDLAudio* context, bool paused) {
 	link->lastCall = SDL_GetTicks();
 	MutexUnlock(&link->lock);
 	if (changed) {
+		MutexLock(&_jobMutex);
+		bool failed = link->opened && !link->deviceId;
+		MutexUnlock(&_jobMutex);
+		if (!paused && failed) {
+			_addJob(link, JOB_OPEN);   // (there was no sound output: perhaps now)
+		}
 		_addJob(link, paused ? JOB_PAUSE : JOB_RESUME);
 	}
 }

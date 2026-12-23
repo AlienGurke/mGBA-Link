@@ -1335,7 +1335,9 @@ void CoreController::finishFrame() {
 		gaps = mSDLAudioTakeGaps();
 		if (const unsigned silent = mSDLAudioTakeSilent()) {
 			m_linkSilentMs += silent;
-		} else if (m_linkSilentMs) {
+			m_linkSilentSeen.start();
+		} else if (m_linkSilentMs && m_linkSilentSeen.elapsed() > 500) {
+			// (half a second without: not between two rounds of the timer)
 			Link::Session::Log("sound: the sound card took nothing for " + std::to_string(m_linkSilentMs + 400) + " ms - it works again");
 			m_linkSilentMs = 0;
 		}

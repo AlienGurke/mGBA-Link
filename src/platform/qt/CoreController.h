@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QElapsedTimer>
 
 #include <atomic>
 #include <QFile>
@@ -306,6 +307,7 @@ private:
 	bool m_audioSync = AUDIO_SYNC;
 	unsigned m_linkSilentMs = 0;   // mGBA-Link: so long the sound card has taken nothing
 	bool m_linkSilentTold = false;
+	QElapsedTimer m_linkSilentSeen;
 	bool m_videoSync = VIDEO_SYNC;
 
 	bool m_autosave;
