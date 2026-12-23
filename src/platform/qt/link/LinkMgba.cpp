@@ -219,6 +219,12 @@ bool TakeResumeRequest() { return Get().TakeResumeRequest(); }
 bool TakeScreenshotRequest() { return Get().TakeScreenshotRequest(); }
 bool MenuPause() { return Get().GetState() == State::Connected && Get().menuPause.load(); }
 bool LidClosed() { return Get().GetState() == State::Connected && Get().GetConsoleState().lidClosed; }
+bool FastForwarding()
+{
+    uint32_t keys = 0;
+    bool ff = false;
+    return GbaKeys(keys, ff) && ff;
+}
 bool FastForwardMute() { return Get().GetState() == State::Connected && Get().ffMute.load(); }
 
 void SetStatusText(const QString& text)

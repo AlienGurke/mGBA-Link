@@ -1012,6 +1012,15 @@ void Window::linkConsoleTick(int state) {
 				shown = 1;
 			}
 		}
+		// fast forward from the 3DS: always a line - switched on by a double tap it is easily
+		// forgotten (and its sound may be off)
+		if (m_controller && !m_controller->isPaused() && Link::Mgba::FastForwarding()) {
+			const QString ff = Link::Tr(Link::Mgba::FastForwardMute() ? "status.ffmute" : "status.ff");
+			text = text.isEmpty() ? ff : ff + "\n" + text;
+			if (!shown) {
+				shown = 1;
+			}
+		}
 		m_display->setLinkStatus(text, text.isEmpty() ? 0 : shown);
 		// closed (or gone) while it plays the game here: paused, and black if wanted
 		m_display->setLinkBlackout(m_linkBlackout && m_controller && m_controller->isPaused() &&

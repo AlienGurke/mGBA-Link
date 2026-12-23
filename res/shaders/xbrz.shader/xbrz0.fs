@@ -78,20 +78,24 @@ bool skin(vec3 c, float dark) {
 float like(vec2 p, int r, vec3 c) { return same(S(p.x, p.y, r), c) ? 1.0 : 0.0; }
 
 // is p a dot of its own: one pixel, or two on top of each other, that touches its color only
-// at the pixel q, across a corner? (v: up and down, h: left and right on the screen)
-bool lonely(vec2 p, vec2 q, int r, vec2 v, vec2 h) {
+// across corners (one of them: q)? (v: up and down, h: left and right on the screen)
+// Returns how many pixels it has (0: no dot).
+int lonely(vec2 p, vec2 q, int r, vec2 v, vec2 h) {
 	vec3 c = S(p.x, p.y, r);
 	float up = like(p - v, r, c), down = like(p + v, r, c);
-	if (up + down > 1.5 || like(p - h, r, c) + like(p + h, r, c) > 0.5) return false;
+	if (up + down > 1.5 || like(p - h, r, c) + like(p + h, r, c) > 0.5) return 0;
 	vec2 a = up > 0.5 ? p - v : p;      // the upper and
 	vec2 b = down > 0.5 ? p + v : p;    // the lower end
 	if (up + down > 0.5) {
 		vec2 o = up > 0.5 ? a : b;
-		if (like(o - h, r, c) + like(o + h, r, c) > 0.5) return false;
+		if (like(o - h, r, c) + like(o + h, r, c) > 0.5) return 0;
 	}
-	float n = like(a - v - h, r, c) + like(a - v, r, c) + like(a - v + h, r, c) +
-	          like(b + v - h, r, c) + like(b + v, r, c) + like(b + v + h, r, c);
-	return n < 1.5 && like(q, r, c) > 0.5;
+	float n = like(a - v - h, r, c) + like(a - v + h, r, c); // above and
+	float m = like(b + v - h, r, c) + like(b + v + h, r, c); // below, across the corners
+	if (like(q, r, c) < 0.5) return 0;
+	// (two pixels: hair may touch them on both sides - but above and below at once is a line)
+	if (up + down > 0.5) return min(n, m) < 0.5 ? 2 : 0;
+	return n + m < 1.5 ? 1 : 0;
 }
 
 // Eyes: p and q, two dark pixels of a face that touch only across a corner, one of them a dot,
@@ -102,9 +106,12 @@ bool eye(vec2 p, vec2 q, vec3 s, vec3 t, int r) {
 	float dark = max(light(cp), light(cq));
 	if (dark > 0.25 || !same(cp, cq) || !skin(s, dark) || !skin(t, dark)) return false;
 	vec2 v = turnBack(vec2(0.0, 1.0), r), h = turnBack(vec2(1.0, 0.0), r);
-	bool lp = lonely(p, q, r, v, h), lq = lonely(q, p, r, v, h);
-	if (lp == lq) return false;
-	vec2 o = lp ? q : p;
+	int lp = lonely(p, q, r, v, h), lq = lonely(q, p, r, v, h);
+	if ((lp > 0) == (lq > 0)) return false;
+	// two pixels on top of each other are an eye, whatever they touch (a strand may hang on the
+	// hair only across a corner itself); a single one may be the end of a slanted line
+	if (lp + lq > 1) return true;
+	vec2 o = lp > 0 ? q : p;
 	return like(o - v, r, cp) + like(o + v, r, cp) + like(o - h, r, cp) + like(o + h, r, cp) > 0.5;
 }
 
