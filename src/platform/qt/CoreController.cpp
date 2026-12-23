@@ -12,6 +12,7 @@
 #include "Override.h"
 #include "link/LinkFramePacer.h"
 #include "link/LinkMgba.h"
+#include "link/LinkSession.h"
 
 #include <QAbstractButton>
 #include <QDateTime>
@@ -1332,6 +1333,16 @@ void CoreController::finishFrame() {
 		unsigned gaps = 0;
 #ifdef BUILD_SDL
 		gaps = mSDLAudioTakeGaps();
+		if (const unsigned silent = mSDLAudioTakeSilent()) {
+			m_linkSilentMs += silent;
+		} else if (m_linkSilentMs) {
+			Link::Session::Log("sound: the sound card took nothing for " + std::to_string(m_linkSilentMs + 400) + " ms - it works again");
+			m_linkSilentMs = 0;
+		}
+		if (m_linkSilentMs && !m_linkSilentTold) {
+			Link::Session::Log("sound: Windows' sound output does not take anything - the game goes on without sound");
+		}
+		m_linkSilentTold = m_linkSilentMs != 0;
 		{
 			int rate = 0;
 			unsigned calls = 0;

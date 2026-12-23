@@ -32,9 +32,7 @@ struct mSDLAudio {
 	// State
 	SDL_AudioSpec desiredSpec;
 	SDL_AudioSpec obtainedSpec;
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-	SDL_AudioDeviceID deviceId;
-#endif
+	struct mSDLAudioLink* link;   // mGBA-Link: the open sound output (sdl-audio.c)
 
 	struct mCore* core;
 	struct mCoreSync* sync;
@@ -57,6 +55,8 @@ void mSDLResumeAudio(struct mSDLAudio* context);
 
 // mGBA-Link: how often the sound ran dry while playing (a crackle each), since the last call
 unsigned mSDLAudioTakeGaps(void);
+// mGBA-Link: for how many ms the sound card took nothing (the game went on without sound)
+unsigned mSDLAudioTakeSilent(void);
 
 // mGBA-Link: shortens sound at the same pitch (fast forward): `in` (stereo) goes in, up to
 // `outFrames` come out, how many is returned; `restart`: begin anew. Called by the sound thread.

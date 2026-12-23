@@ -304,6 +304,8 @@ private:
 	int m_saveStateFlags;
 
 	bool m_audioSync = AUDIO_SYNC;
+	unsigned m_linkSilentMs = 0;   // mGBA-Link: so long the sound card has taken nothing
+	bool m_linkSilentTold = false;
 	bool m_videoSync = VIDEO_SYNC;
 
 	bool m_autosave;

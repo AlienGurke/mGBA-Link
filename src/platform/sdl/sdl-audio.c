@@ -141,7 +141,93 @@ uint64_t mSDLAudioTakeConsumed(int* rate, unsigned* calls) {
 	return __atomic_exchange_n(&_consumed, 0, __ATOMIC_RELAXED);
 }
 
-bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext) {
+// mGBA-Link: Windows' sound can stop answering altogether (log 23.12. 03:11: no program had sound,
+// a frame here took 45 s, the window hung). So nothing here waits for it without a limit: opening,
+// closing, pausing run one after the other in a thread of their own, and while the sound card takes
+// nothing, a timer takes the sound in its place - the game goes on, silent, and has its sound again
+// as soon as the card takes it.
+struct mSDLAudioLink {
+	Mutex lock;              // guards context and the times; held while the sound is made
+	struct mSDLAudio* context;   // NULL: given up by the player, only to be closed
+	SDL_AudioSpec want;
+	SDL_AudioSpec got;
+	SDL_AudioDeviceID deviceId;
+	bool initialized;        // SDL's sound is started for this one
+	bool opened;             // (opening is over, well or not)
+	bool closed;
+	bool paused;
+	uint32_t lastCall;       // when the sound card last took something
+	uint32_t lastPump;
+	double pumpDue;          // samples the timer still has to take
+	Thread pump;
+};
+
+enum { JOB_OPEN, JOB_RESUME, JOB_PAUSE, JOB_CLOSE };
+struct mSDLAudioJob {
+	struct mSDLAudioJob* next;
+	struct mSDLAudioLink* link;
+	int what;
+};
+static Mutex _jobMutex;
+static Condition _jobCond;       // a job is there
+static Condition _doneCond;      // one is done
+static struct mSDLAudioJob* _jobs;
+static bool _jobThread;          // (only touched by the thread that owns the players)
+static unsigned _silentMs;
+
+#define CARD_SILENT_MS 400
+#define OPEN_WAIT_MS 3000
+#define CLOSE_WAIT_MS 1500
+
+unsigned mSDLAudioTakeSilent(void) {
+	return __atomic_exchange_n(&_silentMs, 0, __ATOMIC_RELAXED);
+}
+
+static void _linkCallback(void* userdata, Uint8* data, int len) {
+	struct mSDLAudioLink* link = userdata;
+	MutexLock(&link->lock);
+	link->lastCall = SDL_GetTicks();
+	if (link->context) {
+		link->context->obtainedSpec = link->got;
+	}
+	_mSDLAudioCallback(link->context, data, len);
+	MutexUnlock(&link->lock);
+}
+
+static THREAD_ENTRY _pumpThread(void* userdata) {
+	struct mSDLAudioLink* link = userdata;
+	static const int PIECE = 512;
+	short scratch[512 * 2];
+	while (true) {
+		SDL_Delay(5);
+		MutexLock(&link->lock);
+		if (!link->context) {
+			MutexUnlock(&link->lock);
+			break;
+		}
+		uint32_t now = SDL_GetTicks();
+		uint32_t passed = now - link->lastPump;
+		link->lastPump = now;
+		if (link->paused || now - link->lastCall < CARD_SILENT_MS) {
+			link->pumpDue = 0;
+		} else {
+			if (passed > 100) {
+				passed = 100;
+			}
+			__atomic_fetch_add(&_silentMs, passed, __ATOMIC_RELAXED);
+			link->pumpDue += passed * (double) link->context->obtainedSpec.freq / 1000;
+			while (link->pumpDue >= PIECE) {
+				link->pumpDue -= PIECE;
+				_mSDLAudioCallback(link->context, (Uint8*) scratch, PIECE * 2 * link->context->obtainedSpec.channels);
+			}
+		}
+		MutexUnlock(&link->lock);
+	}
+	THREAD_EXIT(0);
+}
+
+// (runs in the job thread)
+static SDL_AudioDeviceID _openDevice(struct mSDLAudioLink* link) {
 #if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
 	// mGBA-Link: WASAPI (Windows' own sound system, woken by the sound card for every piece)
 	// instead of DirectSound. SDL's DirectSound output looks every 1 ms where the write position
@@ -184,49 +270,154 @@ bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext)
 		}
 #endif
 		mLOG(SDL_AUDIO, ERROR, "Could not initialize SDL sound system: %s", SDL_GetError());
-		return false;
+		return 0;
 	}
 #if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
 audioReady:
 #endif
 
-	context->desiredSpec.freq = context->sampleRate;
-	context->desiredSpec.format = AUDIO_S16SYS;
-	context->desiredSpec.channels = 2;
-	context->desiredSpec.samples = context->samples;
-	context->desiredSpec.callback = _mSDLAudioCallback;
-	context->desiredSpec.userdata = context;
-
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-	context->deviceId = SDL_OpenAudioDevice(0, 0, &context->desiredSpec, &context->obtainedSpec, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+	link->initialized = true;
+	SDL_AudioDeviceID id = SDL_OpenAudioDevice(0, 0, &link->want, &link->got, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
 #if defined(_WIN32) && SDL_VERSION_ATLEAST(2, 0, 8)
-	if (context->deviceId == 0 && ownDriver) {
+	if (id == 0 && ownDriver) {
 		// WASAPI did not open the device: DirectSound as before
 		SDL_QuitSubSystem(SDL_INIT_AUDIO);
+		link->initialized = false;
 		wasapiFailed = true;
 		_putenv_s("SDL_AUDIODRIVER", "directsound");
 		if (ownFrames) {
 			_putenv_s("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "1024");
 		}
 		if (SDL_InitSubSystem(SDL_INIT_AUDIO) >= 0) {
-			context->deviceId = SDL_OpenAudioDevice(0, 0, &context->desiredSpec, &context->obtainedSpec, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+			link->initialized = true;
+			id = SDL_OpenAudioDevice(0, 0, &link->want, &link->got, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
 		}
 	}
 #endif
-	if (context->deviceId == 0) {
-#else
-	if (SDL_OpenAudio(&context->desiredSpec, &context->obtainedSpec) < 0) {
-#endif
-		mLOG(SDL_AUDIO, ERROR, "Could not open SDL sound system");
-		return false;
+	if (id == 0) {
+		mLOG(SDL_AUDIO, ERROR, "Could not open SDL sound system: %s", SDL_GetError());
+		return 0;
 	}
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-	{
-		const char* drv = SDL_GetCurrentAudioDriver();
-		snprintf(_driverInfo, sizeof(_driverInfo), "output %s", drv ? drv : "?");
+	const char* driver = SDL_GetCurrentAudioDriver();
+	snprintf(_driverInfo, sizeof(_driverInfo), "output %s", driver ? driver : "?");
+	return id;
+}
+
+static THREAD_ENTRY _jobLoop(void* unused) {
+	UNUSED(unused);
+	while (true) {
+		MutexLock(&_jobMutex);
+		while (!_jobs) {
+			ConditionWait(&_jobCond, &_jobMutex);
+		}
+		struct mSDLAudioJob* job = _jobs;
+		_jobs = job->next;
+		MutexUnlock(&_jobMutex);
+
+		struct mSDLAudioLink* link = job->link;
+		SDL_AudioDeviceID id = 0;
+		switch (job->what) {
+		case JOB_OPEN:
+			id = _openDevice(link);
+			break;
+		case JOB_RESUME:
+		case JOB_PAUSE:
+			if (link->deviceId) {
+				SDL_PauseAudioDevice(link->deviceId, job->what == JOB_PAUSE);
+			}
+			break;
+		case JOB_CLOSE:
+			if (link->deviceId) {
+				SDL_PauseAudioDevice(link->deviceId, 1);
+				SDL_CloseAudioDevice(link->deviceId);
+			}
+			if (link->initialized) {
+				SDL_QuitSubSystem(SDL_INIT_AUDIO);
+			}
+			break;
+		}
+		MutexLock(&_jobMutex);
+		if (job->what == JOB_OPEN) {
+			link->deviceId = id;
+			link->opened = true;
+		} else if (job->what == JOB_CLOSE) {
+			link->closed = true;
+		}
+		ConditionWake(&_doneCond);
+		MutexUnlock(&_jobMutex);
+		if (job->what == JOB_CLOSE) {
+			// (nobody else knows it any more, except the player waiting in mSDLDeinitAudio)
+			ThreadJoin(&link->pump);
+			MutexLock(&_jobMutex);
+			while (link->want.userdata) {
+				ConditionWait(&_doneCond, &_jobMutex);
+			}
+			MutexUnlock(&_jobMutex);
+			MutexDeinit(&link->lock);
+			free(link);
+		}
+		free(job);
 	}
-#endif
+	THREAD_EXIT(0);
+}
+
+static void _addJob(struct mSDLAudioLink* link, int what) {
+	struct mSDLAudioJob* job = calloc(1, sizeof(*job));
+	job->link = link;
+	job->what = what;
+	MutexLock(&_jobMutex);
+	struct mSDLAudioJob** end = &_jobs;
+	while (*end) {
+		end = &(*end)->next;
+	}
+	*end = job;
+	ConditionWake(&_jobCond);
+	MutexUnlock(&_jobMutex);
+}
+
+// waits (with a limit) until the job thread has set `flag`; false: it still has not
+static bool _waitJob(const bool* flag, int ms) {
+	uint32_t start = SDL_GetTicks();
+	MutexLock(&_jobMutex);
+	while (!*flag && SDL_GetTicks() - start < (uint32_t) ms) {
+		ConditionWaitTimed(&_doneCond, &_jobMutex, 100);
+	}
+	bool done = *flag;
+	MutexUnlock(&_jobMutex);
+	return done;
+}
+
+bool mSDLInitAudio(struct mSDLAudio* context, struct mCoreThread* threadContext) {
+	if (!_jobThread) {
+		_jobThread = true;
+		MutexInit(&_jobMutex);
+		ConditionInit(&_jobCond);
+		ConditionInit(&_doneCond);
+		Thread thread;
+		ThreadCreate(&thread, _jobLoop, NULL);
+	}
+	struct mSDLAudioLink* link = calloc(1, sizeof(*link));
+	MutexInit(&link->lock);
+	context->desiredSpec.freq = context->sampleRate ? context->sampleRate : 48000;
+	context->desiredSpec.format = AUDIO_S16SYS;
+	context->desiredSpec.channels = 2;
+	context->desiredSpec.samples = context->samples;
+	context->desiredSpec.callback = _linkCallback;
+	context->desiredSpec.userdata = link;
+	link->want = context->desiredSpec;
+	link->got = context->desiredSpec;
+	link->paused = true;
+	context->link = link;
 	context->core = 0;
+
+	_addJob(link, JOB_OPEN);
+	bool opened = _waitJob(&link->opened, OPEN_WAIT_MS);
+	context->obtainedSpec = context->desiredSpec;
+	if (!opened) {
+		mLOG(SDL_AUDIO, ERROR, "The sound system does not answer - going on without sound until it does");
+	} else if (link->deviceId) {
+		context->obtainedSpec = link->got;
+	}
 
 	if (threadContext) {
 		context->core = threadContext->core;
@@ -248,11 +439,12 @@ audioReady:
 			}
 			mCoreSyncUnlockAudio(context->sync);
 		}
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-		SDL_PauseAudioDevice(context->deviceId, 0);
-#else
-		SDL_PauseAudio(0);
-#endif
+	}
+	link->lastCall = link->lastPump = SDL_GetTicks();
+	link->context = context;   // (from now on the threads use it)
+	ThreadCreate(&link->pump, _pumpThread, link);
+	if (threadContext) {
+		mSDLResumeAudio(context);
 	}
 	if (!context->counted) {
 		context->counted = true;
@@ -267,15 +459,20 @@ void mSDLDeinitAudio(struct mSDLAudio* context) {
 		context->counted = false;
 		__atomic_fetch_sub(&_devices, 1, __ATOMIC_RELEASE);
 	}
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-	SDL_PauseAudioDevice(context->deviceId, 1);
-	SDL_CloseAudioDevice(context->deviceId);
-#else
-	SDL_PauseAudio(1);
-	SDL_CloseAudio();
-#endif
-	SDL_QuitSubSystem(SDL_INIT_AUDIO);
-	// (the sound thread is gone now)
+	struct mSDLAudioLink* link = context->link;
+	context->link = NULL;
+	if (link) {
+		// (from here on nobody makes sound with `context` any more, however long closing takes)
+		MutexLock(&link->lock);
+		link->context = NULL;
+		MutexUnlock(&link->lock);
+		_addJob(link, JOB_CLOSE);
+		_waitJob(&link->closed, CLOSE_WAIT_MS);
+		MutexLock(&_jobMutex);
+		link->want.userdata = NULL;   // (it may be freed now)
+		ConditionWake(&_doneCond);
+		MutexUnlock(&_jobMutex);
+	}
 	if (context->stretcher && _stretcher) {
 		_stretcher(&context->stretcher, NULL, 0, NULL, 0, 0, false);
 	}
@@ -283,24 +480,30 @@ void mSDLDeinitAudio(struct mSDLAudio* context) {
 	context->stretchIn = NULL;
 	context->stretching = false;
 	context->smooth = false;
+	context->core = NULL;   // (the next start opens anew, also if the next game's core lies at the same place)
+}
+
+static void _setPaused(struct mSDLAudio* context, bool paused) {
+	struct mSDLAudioLink* link = context->link;
+	if (!link) {
+		return;
+	}
+	MutexLock(&link->lock);
+	bool changed = link->paused != paused;
+	link->paused = paused;
+	link->lastCall = SDL_GetTicks();
+	MutexUnlock(&link->lock);
+	if (changed) {
+		_addJob(link, paused ? JOB_PAUSE : JOB_RESUME);
+	}
 }
 
 void mSDLPauseAudio(struct mSDLAudio* context) {
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-	SDL_PauseAudioDevice(context->deviceId, 1);
-#else
-	UNUSED(context);
-	SDL_PauseAudio(1);
-#endif
+	_setPaused(context, true);
 }
 
 void mSDLResumeAudio(struct mSDLAudio* context) {
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-	SDL_PauseAudioDevice(context->deviceId, 0);
-#else
-	UNUSED(context);
-	SDL_PauseAudio(0);
-#endif
+	_setPaused(context, false);
 }
 
 // too little sound: the last value fades out instead of a jump to 0 (a click)
