@@ -360,7 +360,10 @@ uint64_t linkFrameNumber(uint64_t frame, bool fastForward)
 {
     static uint64_t last = 0;       // (emulation thread)
     static uint64_t offset = 0;     // (wraps like the sum)
-    if (fastForward) offset = last + 1 - frame;
+    static uint64_t raw = 0;
+    // (another game or a reset: mGBA counts anew, from -1 - ours just goes on)
+    if (fastForward || (int64_t)frame <= (int64_t)raw) offset = last + 1 - frame;
+    raw = frame;
     last = frame + offset;
     return last;
 }
