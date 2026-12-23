@@ -1488,10 +1488,10 @@ void Window::linkGames(int state) {
 			linkNote(Link::Note::Pause, Link::Mgba::Tr("pause.resumed"));
 		}
 	}
-	// the 3DS Link menu is open and its setting says: pause meanwhile (no message) - while the
-	// 3DS plays the game here (not when another emulator is the active one there)
+	// the 3DS Link menu is open and its setting says: pause meanwhile (no message). It stays so
+	// when another emulator is picked there: nobody plays this game then
 	const bool active = Link::Mgba::ActiveOn3ds();
-	const bool menu = active && Link::Mgba::MenuPause();
+	const bool menu = Link::Mgba::MenuPause();
 	if (menu && !m_linkPausedByMenu && m_controller && !m_controller->isPaused()) {
 		m_controller->setPaused(true);
 		m_linkPausedByMenu = true;

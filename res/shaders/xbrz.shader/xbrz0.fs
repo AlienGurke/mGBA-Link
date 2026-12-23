@@ -68,6 +68,46 @@ vec3 S(float x, float y, int r) {
 	return texture2D(tex, (c + 0.5) / native).rgb;
 }
 
+float light(vec3 c) { return dot(c, vec3(0.2627, 0.6780, 0.0593)); }
+
+bool skin(vec3 c, float dark) {
+	return c.r - c.b > 0.12 && c.g < 0.9 * c.r && c.g > c.b && light(c) - dark > 0.25;
+}
+
+// 1 if the pixel p has the color c
+float like(vec2 p, int r, vec3 c) { return same(S(p.x, p.y, r), c) ? 1.0 : 0.0; }
+
+// is p a dot of its own: one pixel, or two on top of each other, that touches its color only
+// at the pixel q, across a corner? (v: up and down, h: left and right on the screen)
+bool lonely(vec2 p, vec2 q, int r, vec2 v, vec2 h) {
+	vec3 c = S(p.x, p.y, r);
+	float up = like(p - v, r, c), down = like(p + v, r, c);
+	if (up + down > 1.5 || like(p - h, r, c) + like(p + h, r, c) > 0.5) return false;
+	vec2 a = up > 0.5 ? p - v : p;      // the upper and
+	vec2 b = down > 0.5 ? p + v : p;    // the lower end
+	if (up + down > 0.5) {
+		vec2 o = up > 0.5 ? a : b;
+		if (like(o - h, r, c) + like(o + h, r, c) > 0.5) return false;
+	}
+	float n = like(a - v - h, r, c) + like(a - v, r, c) + like(a - v + h, r, c) +
+	          like(b + v - h, r, c) + like(b + v, r, c) + like(b + v + h, r, c);
+	return n < 1.5 && like(q, r, c) > 0.5;
+}
+
+// Eyes: p and q, two dark pixels of a face that touch only across a corner, one of them a dot,
+// the other one part of something bigger (hair). xBRZ takes that for a line and draws one from
+// the hair to the eye - they stay apart here. s and t: the two pixels between them (skin)
+bool eye(vec2 p, vec2 q, vec3 s, vec3 t, int r) {
+	vec3 cp = S(p.x, p.y, r), cq = S(q.x, q.y, r);
+	float dark = max(light(cp), light(cq));
+	if (dark > 0.25 || !same(cp, cq) || !skin(s, dark) || !skin(t, dark)) return false;
+	vec2 v = turnBack(vec2(0.0, 1.0), r), h = turnBack(vec2(1.0, 0.0), r);
+	bool lp = lonely(p, q, r, v, h), lq = lonely(q, p, r, v, h);
+	if (lp == lq) return false;
+	vec2 o = lp ? q : p;
+	return like(o - v, r, cp) + like(o + v, r, cp) + like(o - h, r, cp) + like(o + h, r, cp) > 0.5;
+}
+
 // how the bottom right corner (turned by r) of the pixel is blended
 float cornerBlend(int r) {
 	vec3 B = S(0.0, -1.0, r), C = S(1.0, -1.0, r), D = S(-1.0, 0.0, r), E = S(0.0, 0.0, r);
@@ -75,7 +115,9 @@ float cornerBlend(int r) {
 	if ((E == F && H == I) || (E == H && F == I)) return BLEND_NONE;
 	float hf = dist(G, E) + dist(E, C) + dist(S(0.0, 2.0, r), I) + dist(I, S(2.0, 0.0, r)) + 4.0 * dist(H, F);
 	float ei = dist(D, H) + dist(H, S(1.0, 2.0, r)) + dist(B, F) + dist(F, S(2.0, 1.0, r)) + 4.0 * dist(E, I);
+	if (eye(vec2(0.0), vec2(1.0, 1.0), F, H, r)) return BLEND_NORMAL;   // (round towards each other)
 	if (hf < ei && E != F && E != H) {
+		if (eye(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NONE;
 		return DOMINANT_DIRECTION_THRESHOLD * hf < ei ? BLEND_DOMINANT : BLEND_NORMAL;
 	}
 	return BLEND_NONE;
