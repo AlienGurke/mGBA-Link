@@ -623,10 +623,17 @@ void CoreController::overrideMute(bool override) {
 	if (m_mute) {
 		core->opts.mute = true;
 	} else {
+		mCoreConfigGetBoolValue(&core->config, "mute", &core->opts.mute);
 		if (m_fastForward || m_fastForwardForced) {
-			core->opts.mute = m_fastForwardMute >= 0;
-		} else {
-			mCoreConfigGetBoolValue(&core->config, "mute", &core->opts.mute);
+			// mGBA-Link: the setting is 0 (sound) or 1 (muted). mGBA took "is set at all" for
+			// muted: with 0 saved, the sound was gone when the window got the focus back (after a
+			// screenshot, for example) while fast forwarding, until fast forward was over
+			if (m_fastForwardMute >= 0) {
+				core->opts.mute = m_fastForwardMute;
+			}
+			if (m_linkFastForward && Link::Mgba::FastForwardMute()) {
+				core->opts.mute = true;
+			}
 		}
 	}
 	core->reloadConfigOption(core, NULL, NULL);
@@ -1438,6 +1445,9 @@ void CoreController::updateFastForward() {
 			m_threadContext.core->opts.volume = 0x100;
 		}
 		mCoreConfigGetBoolValue(&m_threadContext.core->config, "mute", &m_threadContext.core->opts.mute);
+		if (m_mute) {
+			m_threadContext.core->opts.mute = true;   // (minimized, for example: stays muted)
+		}
 		m_threadContext.impl->sync.fpsTarget = m_fpsTarget;
 		setSync(true);
 	}
