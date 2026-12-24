@@ -16,8 +16,9 @@ varying vec2 texCoord;
 uniform sampler2D tex;
 uniform vec2 texSize;
 
-// This pass is 480 x 160: left the GBA picture as it is (240 x 160), right per pixel the blend
-// of its four corners (0 none, 1 normal, 2 dominant; as one number 0-80 in red).
+// This pass is 512 x 224 (enough for the Super Game Boy's border): at its start the game's picture
+// as it is (GBA 240 x 160, Game Boy 160 x 144), to the right of it per pixel the blend of its four
+// corners (0 none, 1 normal, 2 dominant; as one number 0-80 in red). Green and blue there: the size.
 // With the OpenGL renderer at a higher resolution the picture comes in as blocks of n x n:
 // one pixel of each is read. native: the game's size, n: the factor.
 vec2 native;
@@ -30,6 +31,7 @@ const float LUMINANCE_WEIGHT = 1.0;
 const float EQUAL_COLOR_TOLERANCE = 30.0 / 255.0;
 const float STEEP_DIRECTION_THRESHOLD = 2.2;
 const float DOMINANT_DIRECTION_THRESHOLD = 3.6;
+const float TIE = 0.01;
 
 
 float dist(vec3 a, vec3 b) {
@@ -125,6 +127,21 @@ bool ink(vec3 p, vec3 q, vec3 s, vec3 t) {
 	       min(light(s), light(t)) > 0.7 && light(p) < 0.5;
 }
 
+// An outline: p and q, two dark pixels of the same color that touch only across a corner, each
+// going on on one side at least (no dither pattern), with one light color between them
+// (the same one on both sides). When both
+// ways weigh the same, xBRZ joins neither and leaves a hard notch (ears and hands of small
+// figures) - the outline goes on here
+bool outline(vec2 p, vec2 q, vec3 s, vec3 t, int r) {
+	vec3 c = S(p.x, p.y, r);
+	if (c != S(q.x, q.y, r) || light(c) > 0.25 || min(light(s), light(t)) - light(c) < 0.25 || s != t) return false;
+	float a = like(p + vec2(1.0, 0.0), r, c) + like(p - vec2(1.0, 0.0), r, c) +
+	          like(p + vec2(0.0, 1.0), r, c) + like(p - vec2(0.0, 1.0), r, c);
+	float b = like(q + vec2(1.0, 0.0), r, c) + like(q - vec2(1.0, 0.0), r, c) +
+	          like(q + vec2(0.0, 1.0), r, c) + like(q - vec2(0.0, 1.0), r, c);
+	return min(a, b) > 0.5;
+}
+
 // how the bottom right corner (turned by r) of the pixel is blended
 float cornerBlend(int r) {
 	vec3 B = S(0.0, -1.0, r), C = S(1.0, -1.0, r), D = S(-1.0, 0.0, r), E = S(0.0, 0.0, r);
@@ -137,6 +154,8 @@ float cornerBlend(int r) {
 		return hf < ei && DOMINANT_DIRECTION_THRESHOLD * hf < ei ? BLEND_DOMINANT : BLEND_NORMAL;
 	}
 	if (eye(vec2(0.0), vec2(1.0, 1.0), F, H, r)) return BLEND_NORMAL;   // (round towards each other)
+	if (abs(hf - ei) < TIE && outline(vec2(0.0), vec2(1.0, 1.0), F, H, r)) return BLEND_NONE;
+	if (abs(hf - ei) < TIE && outline(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NORMAL;
 	if (hf < ei && E != F && E != H) {
 		if (eye(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NONE;
 		return DOMINANT_DIRECTION_THRESHOLD * hf < ei ? BLEND_DOMINANT : BLEND_NORMAL;
@@ -149,8 +168,12 @@ void main() {
 	float k = floor(texSize.x / 240.0 + 0.5);
 	if (k >= 2.0 && abs(texSize.x - 240.0 * k) < 0.5) n = k;
 	native = texSize / n;
-	// this pass: 480 wide - which half, which game pixel
-	vec2 o2 = floor(texCoord * vec2(native.x * 2.0, native.y));
+	// which half, which game pixel
+	vec2 o2 = floor(texCoord * vec2(512.0, 224.0));
+	if (o2.x >= native.x * 2.0 || o2.y >= native.y) {
+		gl_FragColor = vec4(0.0, (native - 1.0) / 255.0, 1.0);
+		return;
+	}
 	bool blends = o2.x >= native.x;
 	cell = vec2(blends ? o2.x - native.x : o2.x, o2.y);
 	if (!blends) {
@@ -158,5 +181,5 @@ void main() {
 		return;
 	}
 	float v = cornerBlend(0) + 3.0 * cornerBlend(1) + 9.0 * cornerBlend(2) + 27.0 * cornerBlend(3);
-	gl_FragColor = vec4(v / 255.0, 0.0, 0.0, 1.0);
+	gl_FragColor = vec4(v / 255.0, (native - 1.0) / 255.0, 1.0);
 }

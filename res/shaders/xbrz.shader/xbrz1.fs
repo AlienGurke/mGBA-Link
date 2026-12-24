@@ -14,10 +14,11 @@
 */
 varying vec2 texCoord;
 uniform sampler2D tex;
-uniform vec2 texSize;
 
-// the input: pass 1, 480 x 160 (left the pixels, right the corner blends) - for the GBA
-const vec2 native = vec2(240.0, 160.0);
+// the input: pass 1 (at its start the pixels, to the right of them the corner blends; green and
+// blue of its last pixel: the size of the game's picture)
+const vec2 PASS = vec2(512.0, 224.0);
+vec2 native;
 vec2 cell;
 const float BLEND_NONE = 0.0;
 const float BLEND_NORMAL = 1.0;
@@ -61,7 +62,7 @@ vec2 turnBack(vec2 v, int r) {
 vec3 S(float x, float y, int r) {
 	vec2 o = turn(vec2(x, y), r);
 	vec2 c = clamp(cell + vec2(o.x, -o.y), vec2(0.0), native - 1.0);
-	return texture2D(tex, (c + 0.5) / vec2(native.x * 2.0, native.y)).rgb;
+	return texture2D(tex, (c + 0.5) / PASS).rgb;
 }
 
 float leftRatio(vec2 center, vec2 origin, vec2 direction, vec2 scale) {
@@ -109,6 +110,7 @@ vec2 outScale(vec2 p) { return 1.0 / max(abs(vec2(dFdx(p.x), dFdy(p.y))), vec2(0
 
 
 void main() {
+	native = floor(texture2D(tex, (PASS - 0.5) / PASS).gb * 255.0 + 1.5);
 	vec2 p = texCoord * native;
 	cell = floor(p);
 	vec2 f = fract(p);
@@ -116,7 +118,7 @@ void main() {
 	vec2 scale = outScale(p);
 
 	// the corners' blends from pass 1: 0 bottom right, 1 bottom left, 2 top left, 3 top right
-	float v = floor(texture2D(tex, (cell + vec2(native.x, 0.0) + 0.5) / vec2(native.x * 2.0, native.y)).r * 255.0 + 0.5);
+	float v = floor(texture2D(tex, (cell + vec2(native.x, 0.0) + 0.5) / PASS).r * 255.0 + 0.5);
 	float b0 = mod(v, 3.0);
 	float b1 = mod(floor(v / 3.0), 3.0);
 	float b2 = mod(floor(v / 9.0), 3.0);
