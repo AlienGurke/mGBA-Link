@@ -23,6 +23,7 @@ vec2 cell;
 const float BLEND_NONE = 0.0;
 const float BLEND_NORMAL = 1.0;
 const float BLEND_DOMINANT = 2.0;
+const float BLEND_ROUND = 3.0;
 const float LUMINANCE_WEIGHT = 1.0;
 const float EQUAL_COLOR_TOLERANCE = 30.0 / 255.0;
 const float STEEP_DIRECTION_THRESHOLD = 2.2;
@@ -82,7 +83,7 @@ vec3 blendCorner(vec3 res, int r, float b, float prev, float next, vec2 pos, vec
 	vec3 B = S(0.0, -1.0, r), C = S(1.0, -1.0, r), D = S(-1.0, 0.0, r), E = S(0.0, 0.0, r);
 	vec3 F = S(1.0, 0.0, r), G = S(-1.0, 1.0, r), H = S(0.0, 1.0, r), I = S(1.0, 1.0, r);
 	bool doLine = b == BLEND_DOMINANT ||
-	              !((prev != BLEND_NONE && !same(E, G)) || (next != BLEND_NONE && !same(E, C)) ||
+	              !(b == BLEND_ROUND || (prev != BLEND_NONE && !same(E, G)) || (next != BLEND_NONE && !same(E, C)) ||
 	                (same(G, H) && same(H, I) && same(I, F) && same(F, C) && !same(E, I)));
 	vec2 origin = vec2(0.0, 0.7071068);
 	vec2 direction = vec2(1.0, -1.0);
@@ -119,10 +120,10 @@ void main() {
 
 	// the corners' blends from pass 1: 0 bottom right, 1 bottom left, 2 top left, 3 top right
 	float v = floor(texture2D(tex, (cell + vec2(native.x, 0.0) + 0.5) / PASS).r * 255.0 + 0.5);
-	float b0 = mod(v, 3.0);
-	float b1 = mod(floor(v / 3.0), 3.0);
-	float b2 = mod(floor(v / 9.0), 3.0);
-	float b3 = floor(v / 27.0);
+	float b0 = mod(v, 4.0);
+	float b1 = mod(floor(v / 4.0), 4.0);
+	float b2 = mod(floor(v / 16.0), 4.0);
+	float b3 = floor(v / 64.0);
 
 	vec3 res = S(0.0, 0.0, 0);
 	res = blendCorner(res, 0, b0, b3, b1, pos, scale);

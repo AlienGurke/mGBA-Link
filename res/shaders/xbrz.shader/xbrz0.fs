@@ -18,15 +18,17 @@ uniform vec2 texSize;
 
 // This pass is 512 x 224 (enough for the Super Game Boy's border): at its start the game's picture
 // as it is (GBA 240 x 160, Game Boy 160 x 144), to the right of it per pixel the blend of its four
-// corners (0 none, 1 normal, 2 dominant; as one number 0-80 in red). Green and blue there: the size.
+// corners (0 none, 1 normal, 2 dominant, 3 only rounded; as one number 0-255 in red). Green and blue there: the size.
 // With the OpenGL renderer at a higher resolution the picture comes in as blocks of n x n:
 // one pixel of each is read. native: the game's size, n: the factor.
 vec2 native;
 float n;
 vec2 cell;
+bool outlineEnd = false;   // this pixel is the end of an outline (see outline())
 const float BLEND_NONE = 0.0;
 const float BLEND_NORMAL = 1.0;
 const float BLEND_DOMINANT = 2.0;
+const float BLEND_ROUND = 3.0;   // the tip of the corner only, never a whole edge
 const float LUMINANCE_WEIGHT = 1.0;
 const float EQUAL_COLOR_TOLERANCE = 30.0 / 255.0;
 const float STEEP_DIRECTION_THRESHOLD = 2.2;
@@ -160,9 +162,9 @@ bool ink(vec3 p, vec3 q, vec3 s, vec3 t) {
 
 // An outline: p and q, two dark pixels of the same color that touch only across a corner, each
 // going on on one side at least (no dither pattern), with one light color between them
-// (the same one on both sides). When both
-// ways weigh the same, xBRZ joins neither and leaves a hard notch (ears and hands of small
-// figures) - the outline goes on here
+// (the same one on both sides). When both ways weigh the same, xBRZ joins neither and leaves a
+// hard edge - the outline goes on here, but only the tip of the
+// corner is rounded: gaps stay as deep as they are
 bool outline(vec2 p, vec2 q, vec3 s, vec3 t, int r) {
 	vec3 c = S(p.x, p.y, r);
 	if (c != S(q.x, q.y, r) || light(c) > 0.25 || min(light(s), light(t)) - light(c) < 0.25 || s != t) return false;
@@ -171,6 +173,28 @@ bool outline(vec2 p, vec2 q, vec3 s, vec3 t, int r) {
 	float b = like(q + vec2(1.0, 0.0), r, c) + like(q - vec2(1.0, 0.0), r, c) +
 	          like(q + vec2(0.0, 1.0), r, c) + like(q - vec2(0.0, 1.0), r, c);
 	return min(a, b) > 0.5;
+}
+
+// An ear or a hand: p and the pixel next to it, a bar that touches the head or the body (more than
+// a line, so no round letter) with both ends across a corner, on the side where q is; s and t: the
+// two light pixels between p and q. It stays a bump of its own, with the gaps next to it
+bool is(vec2 p, int r, vec3 c) { return S(p.x, p.y, r) == c; }
+bool ear(vec2 p, vec2 q, vec3 s, vec3 t, int r) {
+	vec3 c = S(p.x, p.y, r);
+	if (!is(q, r, c) || s != t || light(c) > 0.25 || light(s) - light(c) < 0.25) return false;
+	vec2 along = vec2(0.0, q.y - p.y), side = vec2(q.x - p.x, 0.0);
+	if (!is(p - along, r, c)) {   // the bar goes away from q
+		along = vec2(q.x - p.x, 0.0);
+		side = vec2(0.0, q.y - p.y);
+		if (!is(p - along, r, c)) return false;
+	}
+	vec2 o = p - along;
+	if (is(p + along, r, c) || is(p + side, r, c) || is(p - side, r, c) ||
+	    is(o - along, r, c) || is(o + side, r, c) || is(o - side, r, c)) return false;
+	vec2 q2 = o - along + side;
+	vec2 b = q + side, b2 = q2 + side;
+	return is(q2, r, c) && is(b, r, c) && is(b2, r, c) &&
+	       (is(b + along, r, c) || is(b - along, r, c)) && (is(b2 + along, r, c) || is(b2 - along, r, c));
 }
 
 // how the bottom right corner (turned by r) of the pixel is blended
@@ -186,8 +210,17 @@ float cornerBlend(int r) {
 	}
 	if (eye(vec2(0.0), vec2(1.0, 1.0), F, H, r)) return BLEND_NORMAL;   // (round towards each other)
 	if (eye(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NONE;
-	if (abs(hf - ei) < TIE && outline(vec2(0.0), vec2(1.0, 1.0), F, H, r)) return BLEND_NONE;
-	if (abs(hf - ei) < TIE && outline(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NORMAL;
+	if (ear(vec2(0.0), vec2(1.0, 1.0), F, H, r)) {
+		outlineEnd = true;
+		return BLEND_NONE;
+	}
+	if (ear(vec2(1.0, 1.0), vec2(0.0), F, H, r)) return BLEND_NONE;
+	if (ear(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r) || ear(vec2(0.0, 1.0), vec2(1.0, 0.0), E, I, r)) return BLEND_ROUND;
+	if (abs(hf - ei) < TIE && outline(vec2(0.0), vec2(1.0, 1.0), F, H, r)) {
+		outlineEnd = true;
+		return BLEND_NONE;
+	}
+	if (abs(hf - ei) < TIE && outline(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_ROUND;
 	if (hf < ei && E != F && E != H) {
 		return DOMINANT_DIRECTION_THRESHOLD * hf < ei ? BLEND_DOMINANT : BLEND_NORMAL;
 	}
@@ -211,6 +244,9 @@ void main() {
 		gl_FragColor = vec4(S(0.0, 0.0, 0), 1.0);
 		return;
 	}
-	float v = cornerBlend(0) + 3.0 * cornerBlend(1) + 9.0 * cornerBlend(2) + 27.0 * cornerBlend(3);
+	vec4 b = vec4(cornerBlend(0), cornerBlend(1), cornerBlend(2), cornerBlend(3));
+	// an ear or a hand is a short bar at the head or the body: rounded, not cut to a point
+	if (outlineEnd) b = min(b, vec4(1.0)) * BLEND_ROUND;
+	float v = dot(b, vec4(1.0, 4.0, 16.0, 64.0));
 	gl_FragColor = vec4(v / 255.0, (native - 1.0) / 255.0, 1.0);
 }
