@@ -100,16 +100,47 @@ int lonely(vec2 p, vec2 q, int r, vec2 v, vec2 h) {
 	return n + m < 1.5 ? 1 : 0;
 }
 
+// The same on the Game Boy, which has no skin color: p, two pixels on top of each other, all
+// around them one light color but for q - and q is hair (filled with a middle shade next to it, or
+// more than a line thick), not the stroke of a letter
+bool eyeGB(vec2 p, vec2 q, vec3 s, int r, vec2 v, vec2 h) {
+	vec3 c = S(p.x, p.y, r);
+	if (c != S(q.x, q.y, r)) return false;
+	vec2 a = like(p - v, r, c) > 0.5 ? p - v : p;   // the upper one
+	for (int y = -1; y <= 2; ++y) {
+		for (int x = -1; x <= 1; ++x) {
+			vec2 o = a + v * float(y) + h * float(x);
+			if ((x == 0 && (y == 0 || y == 1)) || distance(o, q) < 0.5) continue;
+			if (S(o.x, o.y, r) != s) return false;
+		}
+	}
+	float lc = light(c), ls = light(s);
+	for (int i = 0; i < 4; ++i) {
+		vec2 d = i == 0 ? v : i == 1 ? -v : i == 2 ? h : -h;
+		float l = light(S(q.x + d.x, q.y + d.y, r));
+		if (l > lc + 0.1 && l < ls - 0.05) return true;
+		vec2 e = i < 2 ? h : v;
+		if (l < lc + 0.02 && ((like(q + e, r, c) > 0.5 && like(q + d + e, r, c) > 0.5) ||
+		                      (like(q - e, r, c) > 0.5 && like(q + d - e, r, c) > 0.5))) return true;
+	}
+	return false;
+}
+
 // Eyes: p and q, two dark pixels of a face that touch only across a corner, one of them a dot,
 // the other one part of something bigger (hair). xBRZ takes that for a line and draws one from
 // the hair to the eye - they stay apart here. s and t: the two pixels between them (skin)
 bool eye(vec2 p, vec2 q, vec3 s, vec3 t, int r) {
 	vec3 cp = S(p.x, p.y, r), cq = S(q.x, q.y, r);
 	float dark = max(light(cp), light(cq));
-	if (dark > 0.25 || !same(cp, cq) || !skin(s, dark) || !skin(t, dark)) return false;
+	if (dark > 0.25 || !same(cp, cq)) return false;
+	bool gb = s == t && light(s) - dark > 0.25;
+	if ((!skin(s, dark) || !skin(t, dark)) && !gb) return false;
 	vec2 v = turnBack(vec2(0.0, 1.0), r), h = turnBack(vec2(1.0, 0.0), r);
 	int lp = lonely(p, q, r, v, h), lq = lonely(q, p, r, v, h);
 	if ((lp > 0) == (lq > 0)) return false;
+	if (!skin(s, dark) || !skin(t, dark)) {
+		return lp + lq > 1 && (lp > 0 ? eyeGB(p, q, s, r, v, h) : eyeGB(q, p, s, r, v, h));
+	}
 	// two pixels on top of each other are an eye, whatever they touch (a strand may hang on the
 	// hair only across a corner itself); a single one may be the end of a slanted line
 	if (lp + lq > 1) return true;
@@ -154,10 +185,10 @@ float cornerBlend(int r) {
 		return hf < ei && DOMINANT_DIRECTION_THRESHOLD * hf < ei ? BLEND_DOMINANT : BLEND_NORMAL;
 	}
 	if (eye(vec2(0.0), vec2(1.0, 1.0), F, H, r)) return BLEND_NORMAL;   // (round towards each other)
+	if (eye(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NONE;
 	if (abs(hf - ei) < TIE && outline(vec2(0.0), vec2(1.0, 1.0), F, H, r)) return BLEND_NONE;
 	if (abs(hf - ei) < TIE && outline(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NORMAL;
 	if (hf < ei && E != F && E != H) {
-		if (eye(vec2(1.0, 0.0), vec2(0.0, 1.0), E, I, r)) return BLEND_NONE;
 		return DOMINANT_DIRECTION_THRESHOLD * hf < ei ? BLEND_DOMINANT : BLEND_NORMAL;
 	}
 	return BLEND_NONE;
