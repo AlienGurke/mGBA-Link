@@ -1530,6 +1530,14 @@ void Window::linkGames(int state) {
 		m_linkPausedByMenu = m_linkPausedByLid = m_linkPausedByLoss = false;
 	}
 	if (state != 2) {
+		// a game being fetched when the connection went: its window still has to go, and it must
+		// not end a game started here meanwhile once the 3DS is back
+		if (Link::Mgba::Preparing()) {
+			const QString fetched = Link::Mgba::SessionTick(this, m_config->getOption("savegamePath"));
+			if (!fetched.isEmpty() && !m_controller) {
+				linkStartFetched(fetched);
+			}
+		}
 		return;
 	}
 
@@ -1597,12 +1605,16 @@ void Window::linkGames(int state) {
 	// a game picked on the 3DS: ready once its ROM is here and its save is fetched
 	const QString saveDir = m_config->getOption("savegamePath");
 	const QString rom = Link::Mgba::SessionTick(this, saveDir);
-	if (rom.isEmpty()) {
-		return;
+	if (!rom.isEmpty()) {
+		linkStartFetched(rom);
 	}
+}
+
+void Window::linkStartFetched(const QString& rom) {
+	const QString saveDir = m_config->getOption("savegamePath");
 	CoreController* controller = m_manager->loadGame(rom);
 	if (!controller) {
-		Link::Mgba::SendSession(game, true);
+		Link::Mgba::SendSession(linkRunningGame(), true);
 		QMessageBox::critical(this, QStringLiteral("mGBA-Link"), tr("Could not load game. Are you sure it's in the correct format?"));
 		return;
 	}

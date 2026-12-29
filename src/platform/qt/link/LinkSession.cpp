@@ -351,7 +351,8 @@ bool Session::WriteBackup(const std::string& gameName, const uint8_t* data, uint
         firstOfDay = i; // newest first: the last one of a day is its first backup
     }
     for (int i = 0; i < files.size(); i++)
-        if (!keep[i]) QFile::remove(dir + "/" + files[i]);
+        if (!keep[i] && dir + "/" + files[i] != file)   // (the one just made stays: the clock may have gone back)
+            QFile::remove(dir + "/" + files[i]);
     return true;
 }
 
@@ -558,6 +559,9 @@ bool Session::readRemote(const std::string& path, bool& exists, std::vector<uint
         data.insert(data.end(), chunk.begin(), chunk.end());
         off += want;
     }
+    // (an mGBA save copied to the SD card: its 16 clock bytes stay behind the save there, and are
+    // no part of it here either)
+    if (data.size() > 16 && (data.size() & 0xFF) == 16) data.resize(data.size() - 16);
     return true;
 }
 

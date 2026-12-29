@@ -5,6 +5,7 @@
 */
 
 #include "LinkClient.h"
+#include <random>
 #include <QDateTime>
 #include "LinkActivity.h"
 #include "LinkActivitySync.h"
@@ -966,6 +967,10 @@ void Client::worker(std::string host)
         return;
     }
 
+    // two windows (or PCs) with mGBA would throw each other off the 3DS without end: one that
+    // connects again by itself waits while another one is connected
+    static const uint32_t windowId = std::random_device{}() | 1u;
+    int quickLosses = 0;   // connections in a row that ended at once (an older 3DS app)
     bool everConnected = false;
     int portIndex = 0;     // which of the LINK_TCP_PORTS
     int failedTries = 0;   // no answer in a row (after ~10 s: say why that may be, once)
@@ -1127,7 +1132,8 @@ void Client::worker(std::string host)
                         sockaddr_in addr = {};
                         if (next != host && resolve(next, LINK_TCP_PORT, addr))
                         {
-                            log("saved 3DS: " + host + " does not answer - trying " + next);
+                            if (failedTries < 30 || failedTries % 300 < 3)   // (hours: not each)
+                                log("saved 3DS: " + host + " does not answer - trying " + next);
                             host = next;
                             tcpAddr = addr;
                             portIndex = 0;
@@ -1176,7 +1182,7 @@ void Client::worker(std::string host)
 
         // --- HELLO ---
         // (mGBA-Link: the version and which emulator this is - the 3DS keeps a slot for mGBA)
-        const uint32_t ver[2] = {LINK_VERSION, LINK_CLIENT_MGBA};
+        const uint32_t ver[4] = {LINK_VERSION, LINK_CLIENT_MGBA, windowId, everConnected ? LINK_HELLOREQ_POLITE : 0u};
         uint16_t status = 0;
         std::vector<uint8_t> resp;
         bool helloOk = Request(LINK_CMD_HELLO, ver, sizeof(ver), status, &resp);
@@ -1203,6 +1209,19 @@ void Client::worker(std::string host)
             continue;
         }
         timeJumpTold = false;
+        if (helloOk && status == LINK_ERR_BUSY)
+        {
+            if (!busyTold)
+            {
+                busyTold = true;
+                log("3DS: another mGBA is connected to it - waiting until it is free");
+                pushMessage(TrS("client.busy"));
+            }
+            closeSockets();
+            for (int i = 0; i < 30 && !stopRequested; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        busyTold = false;
         if (!helloOk || resp.size() < sizeof(LinkHelloResp))
         {
             // the 3DS took the connection but gave no greeting: noted, and a short pause
@@ -1331,7 +1350,7 @@ void Client::worker(std::string host)
         connectCount++;
         log("connected to " + host);
         if (NoteShown(Note::Connection))
-            pushMessage(Tr("client.connected").arg(QString::fromUtf8(hello.name), QString::fromStdString(host)).toStdString());
+            pushMessage(Tr("client.connected").arg(QString::fromUtf8(hello.name, (int)strnlen(hello.name, sizeof(hello.name))), QString::fromStdString(host)).toStdString());
         everConnected = true;
         if (optionFind && !consoleLearned)
         {
@@ -1531,6 +1550,10 @@ void Client::worker(std::string host)
             std::lock_guard<std::mutex> lock(inputMutex);
             lastInput = InputSnapshot();
         }
+        // (an older 3DS app does not say that another one is connected)
+        quickLosses = !lostByLid && nowMs() - connectedMs < 3000 ? quickLosses + 1 : 0;
+        for (int i = 0; quickLosses >= 4 && i < 30 && !stopRequested; i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (!stopRequested && everConnected && !lostByLid)
             if (NoteShown(Note::Connection)) pushMessage(TrS("client.lost"));
         if (lostByLid)

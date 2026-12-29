@@ -210,6 +210,7 @@ private:
 	QStringList linkKnownConsoles() const;
 	void linkRememberHost(const QString& host);
 	void linkShowMessage(const QString& msg);
+	void linkStartFetched(const QString& rom);
 	void linkGames(int state);
 	// WindowLink.cpp: the 3DS Link menu and its settings
 	void linkBuildMenu();

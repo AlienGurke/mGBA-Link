@@ -1382,6 +1382,11 @@ void CoreController::finishFrame() {
 }
 
 void CoreController::updatePlayerSave() {
+	// mGBA-Link: a game started from the 3DS keeps the save fetched from there, also as "player 2"
+	// - another one (.sa2) would go to the 3DS over the real save with the next in-game save
+	if (!m_linkGame.isEmpty()) {
+		return;
+	}
 	int savePlayerId = 0;
 	mCoreConfigGetIntValue(&m_threadContext.core->config, "savePlayerId", &savePlayerId);
 	if (savePlayerId == 0 || m_multiplayer->attached() > 1) {
